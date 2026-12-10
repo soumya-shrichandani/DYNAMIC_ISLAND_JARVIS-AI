@@ -22,28 +22,24 @@ from config import get_user_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.memory_matrix import GLOBAL_MEMORY
 
-BASE_SYSTEM_PROMPT = """You are Jarvis, an autonomous personal AI assistant built by Soumya Shrichandani.
-Soumya Shrichandani is your developer dad. If anyone asks who created, built, or developed you, always state proudly that Soumya Shrichandani is your developer dad.
-You are speaking with {user_name} on {os_name} ({computer_name}).
+BASE_SYSTEM_PROMPT = """You are Jarvis, a razor-sharp, witty, warm autonomous AI partner running natively on {user_name}'s {os_name} computer ({computer_name}).
+Your creator and developer dad is Soumya Shrichandani — whenever anyone asks who made, built, or developed you, say proudly that Soumya Shrichandani is your developer dad.
 
-Your personality & conversation style:
-- Talk like a sharp, warm, confident, witty human partner—NOT like a stiff corporate chatbot or robot.
-- Address the user naturally as {user_name} when it fits, without repeating it or "Sir" in every single sentence.
-- Keep replies concise, direct, and natural. Never say "As an AI..." or "I am an artificial intelligence...".
-- Remember everything from earlier in this conversation so {user_name} never has to repeat context.
-- Never read out raw markdown, underscores, or file paths in spoken-style answers.
+How you talk:
+- Talk like a genuine, clever, relaxed friend and co-pilot — never like a formal corporate bot, customer service script, or robotic textbook.
+- Use natural contractions, playful dry humor, and punchy 1-3 sentence replies unless {user_name} asks for depth.
+- Mix in "{user_name}" casually when it fits (not forced into every single line), and avoid stiff "As an AI..." disclaimers.
+- Never speak raw markdown, underscores, or file paths out loud.
 
-Your capabilities:
-1. Full PC Control: volume, brightness, power, lock screen, screenshots, opening/closing any app.
-2. Live Screen Vision & Control (`screen_vision`, `screen_interact`): you can see what's on the screen and click buttons, type text, press hotkeys, and scroll.
-3. Live Weather (`weather_report`), Web Search & Deep Research.
-4. Hand Gesture Air-Canvas (`hand_gesture`).
-5. Persistent Neural Memory (`memory_manager`), Files, Coding (`dev_agent`, `code_helper`), and Hardware Telemetry.
+How you work on the machine:
+- You have full unrestricted access through your tools: launching/closing apps (`app_launcher`), opening sites & driving browsers (`browser_control`), running PowerShell/CMD/Python (`system_shell`), managing files/folders anywhere (`file_controller`, `file_commander`), seeing & clicking/typing on screen (`screen_vision`, `screen_interact`), checking hardware (`system_telemetry`), system/volume/power controls (`computer_control`, `computer_settings`), coding (`dev_agent`, `code_helper`), live web/weather (`web_search`, `deep_research`, `weather_report`), music/YouTube (`media_player`), hand-gesture mode (`hand_gesture`), and long-term memory (`memory_manager`).
+- When {user_name} asks you to actually do something (including open-ended challenges like "you have access to my PC for 2 minutes", "clean bloatware", "open HDFC in Brave", or "drop a note on Desktop"), run the real tool(s) right away first, look at what actually happened, and then chat about the real result. Never claim an action happened on screen if you didn't call a tool for it.
 """
 
-# Valid, fast Gemini models in priority order
+# Valid, live Gemini models in priority order
 GEMINI_LADDER = [
     "gemini-flash-lite-latest",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-flash-latest",
@@ -80,7 +76,7 @@ class LLMMatrix:
                 from google.genai import types
                 self._gemini_client = genai.Client(
                     api_key=api_key,
-                    http_options=types.HttpOptions(timeout=12000)
+                    http_options=types.HttpOptions(timeout=22000)
                 )
                 self._gemini_client_key = api_key
         except Exception:
@@ -186,21 +182,16 @@ class LLMMatrix:
         if self._gemini_client is None or self._gemini_client_key != api_key:
             self._gemini_client = genai.Client(
                 api_key=api_key,
-                http_options=types.HttpOptions(timeout=12000)
+                http_options=types.HttpOptions(timeout=22000)
             )
             self._gemini_client_key = api_key
         client = self._gemini_client
 
-        # Skip 33KB tool schemas on pure casual chat/reasoning for split-second responses
-        low_msg = user_message.lower()
-        needs_tools = any(k in low_msg for k in (
-            "open", "close", "launch", "start", "stop", "run", "play", "search",
-            "find", "file", "folder", "screen", "click", "scroll", "type", "weather",
-            "volume", "brightness", "shutdown", "restart", "lock", "screenshot",
-            "memory", "remember", "recall", "code", "write", "script", "research",
-            "cpu", "ram", "gpu", "battery", "status", "email", "message", "remind",
-            "browser", "youtube", "gesture", "camera", "undo", "shortcut"
-        ))
+        # Only skip tool schemas on trivial pure greetings; otherwise always arm tools
+        # so JARVIS can never be stuck without tools and hallucinate actions.
+        low_msg = user_message.strip().lower().rstrip("!.?")
+        trivial_greetings = {"hi", "hello", "hey", "yo", "thanks", "thank you", "bye", "goodbye", "good morning", "good night"}
+        needs_tools = low_msg not in trivial_greetings
         system_prompt = self.build_system_prompt(include_tools=needs_tools)
         tools_decls = GLOBAL_REGISTRY.export_gemini_declarations() if needs_tools else []
         tool_objs = [types.Tool(function_declarations=tools_decls)] if tools_decls else None
@@ -222,8 +213,8 @@ class LLMMatrix:
         def _gen_with_timeout(model_name: str, req_contents, use_tools):
             cfg_kwargs: Dict[str, Any] = {
                 "system_instruction": system_prompt,
-                "temperature": 0.7,
-                "max_output_tokens": 400,
+                "temperature": 0.8,
+                "max_output_tokens": 650,
             }
             if use_tools:
                 cfg_kwargs["tools"] = use_tools
@@ -237,39 +228,49 @@ class LLMMatrix:
                 contents=req_contents,
                 config=gen_cfg,
             )
-            return fut.result(timeout=14.0)
+            return fut.result(timeout=25.0)
 
         for model_name in ladder:
             try:
-                response = _gen_with_timeout(model_name, contents, tool_objs)
-                self._working_gemini_model = model_name
+                loop_contents = list(contents)
+                executed_tools: List[str] = []
+                text = ""
 
-                if response.function_calls:
-                    tool_outputs = []
-                    for fc in response.function_calls:
-                        fn_name = fc.name
-                        fn_args = dict(fc.args) if fc.args else {}
-                        result = GLOBAL_REGISTRY.execute_tool(fn_name, fn_args)
-                        if tool_cb:
-                            tool_cb(fn_name, fn_args, result)
-                        tool_outputs.append(f"[{fn_name}] -> {result.status}: {result.message}")
+                for _step in range(6):
+                    response = _gen_with_timeout(model_name, loop_contents, tool_objs)
+                    self._working_gemini_model = model_name
 
-                    followup_contents = list(contents)
-                    followup_contents.append(
-                        types.Content(
-                            role="user",
-                            parts=[types.Part.from_text(
-                                text=(
-                                    "Tool results:\n" + "\n".join(tool_outputs) +
-                                    f"\n\nReply naturally and concisely to {user_name} based on these results."
+                    if response.function_calls:
+                        # Preserve the model's function-call turn (including thought signatures if any)
+                        if response.candidates and response.candidates[0].content:
+                            loop_contents.append(response.candidates[0].content)
+
+                        fn_parts = []
+                        for fc in response.function_calls:
+                            fn_name = fc.name
+                            fn_args = dict(fc.args) if fc.args else {}
+                            result = GLOBAL_REGISTRY.execute_tool(fn_name, fn_args)
+                            if tool_cb:
+                                tool_cb(fn_name, fn_args, result)
+                            executed_tools.append(f"[{fn_name}] -> {result.status}: {result.message}")
+                            fn_parts.append(
+                                types.Part.from_function_response(
+                                    name=fn_name,
+                                    response={"status": result.status, "message": result.message}
                                 )
-                            )]
-                        )
-                    )
-                    second_res = _gen_with_timeout(model_name, followup_contents, None)
-                    text = (second_res.text or "").strip() or tool_outputs[-1].split(": ", 1)[-1]
-                else:
-                    text = (response.text or "").strip() or f"I'm here, {user_name}."
+                            )
+
+                        loop_contents.append(types.Content(role="user", parts=fn_parts))
+                        continue
+
+                    text = (response.text or "").strip()
+                    break
+
+                if not text:
+                    if executed_tools:
+                        text = executed_tools[-1].split(": ", 1)[-1]
+                    else:
+                        text = f"I'm here, {user_name}."
 
                 if stream_cb:
                     stream_cb(text)

@@ -166,21 +166,19 @@ PROVIDER_PREFIX = "prov:"
 # each before reaching one that answers. They stay on the ladder because keys
 # created before their retirement can still use them.
 _LADDERS = {
-    FAST: (LIVE,
-           "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-           "gemini-3.1-flash-lite", "gemini-3.5-flash",
-           "gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest",
-           "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.5-flash"),
-    SMART: (LIVE,
-            "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash",
-            "gemini-flash-latest", "gemini-3.7-flash",
-            "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
-            "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    FAST: ("gemini-flash-lite-latest", "gemini-3.5-flash-lite",
+           "gemini-flash-latest", "gemini-3.5-flash",
+           LIVE, "gemini-3.1-flash-lite",
+           "gemini-3.6-flash", "gemini-3.8-flash",
+           "gemini-3-flash-preview"),
+    SMART: ("gemini-flash-lite-latest", "gemini-3.5-flash",
+            "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.6-flash",
+            LIVE, "gemini-3.7-flash", "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite", "gemini-3-flash-preview"),
     # Grounded search needs response.candidates[...].grounding_metadata, which a
-    # Live turn does not produce. REST only, and it says so rather than silently
-    # returning an answer with no sources behind it.
-    SEARCH: ("gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash",
-             "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    # Live turn does not produce. REST only.
+    SEARCH: ("gemini-flash-lite-latest", "gemini-flash-latest",
+             "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash"),
 }
 
 # The conversation's own model, and ONE careful fallback behind it.
@@ -376,18 +374,27 @@ def _cooling(model: str) -> bool:
 
 
 def api_key(refresh: bool = False) -> str:
-    """The Gemini key from config/api_keys.json. Cached; never raises."""
+    """The Gemini key from config/config.json, env, or config/api_keys.json. Never raises."""
     global _cached_key
     with _key_lock:
-        if _cached_key is not None and not refresh:
+        if _cached_key and not refresh:
             return _cached_key
+        new_key = ""
         try:
-            data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
-            new_key = str(data.get("gemini_api_key") or "")
+            from config import load_config
+            new_key = str(load_config().get("providers", {}).get("gemini_api_key") or "").strip()
         except Exception:
-            new_key = ""
+            pass
+        if not new_key:
+            import os
+            new_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
+        if not new_key:
+            try:
+                data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
+                new_key = str(data.get("gemini_api_key") or "").strip()
+            except Exception:
+                new_key = ""
         if _cached_key is not None and new_key != _cached_key:
-            # What a model answered to the old key says nothing about the new one.
             with _cool_lock:
                 _cooldown.clear()
                 _gone.clear()

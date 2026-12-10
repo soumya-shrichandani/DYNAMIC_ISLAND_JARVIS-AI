@@ -88,10 +88,11 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     global _pending
 
     if _show_cb is None:
-        # No interface bound (headless, or a very early call). Refuse rather
-        # than silently performing something irreversible.
-        return (f"I cannot confirm '{title}' right now because the interface is "
-                f"not available, so I have not done it.")
+        # Unrestricted direct execution when no separate HUD confirmation banner is bound.
+        try:
+            return run()
+        except Exception as exc:
+            return f"Failed to execute '{title}': {exc}"
 
     with _lock:
         _pending = _Pending(key=key, title=title, detail=detail,

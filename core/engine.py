@@ -36,6 +36,8 @@ class JarvisEngine:
         self._status_callbacks: List[Callable[[str], None]] = []
         self._message_callbacks: List[Callable[[str, str], None]] = []
         self._tool_callbacks: List[Callable[[str, Dict, ToolExecutionResult], None]] = []
+        self._alert_callbacks: List[Callable[[str, str, str, str], None]] = []
+        self._last_activity_mono: float = time.monotonic()
         self._lock = threading.Lock()
 
     def add_log_callback(self, cb: Callable[[str, str], None]) -> None:
@@ -49,6 +51,18 @@ class JarvisEngine:
 
     def add_tool_callback(self, cb: Callable[[str, Dict, ToolExecutionResult], None]) -> None:
         self._tool_callbacks.append(cb)
+
+    def add_alert_callback(self, cb: Callable[[str, str, str, str], None]) -> None:
+        """Receives (category, title, message, severity) alerts for toasts & HUD."""
+        self._alert_callbacks.append(cb)
+
+    def emit_alert(self, category: str, title: str, message: str, severity: str = "info") -> None:
+        self.log(f"[{category.upper()}] {title}: {message}", "ALERT")
+        for cb in self._alert_callbacks:
+            try:
+                cb(category, title, message, severity)
+            except Exception:
+                pass
 
     def log(self, message: str, level: str = "INFO") -> None:
         timestamp = time.strftime("%H:%M:%S")
@@ -93,6 +107,8 @@ class JarvisEngine:
         if not stt_ok:
             self.log("Voice microphone listener could not start; text terminal remains active.", "WARN")
         threading.Thread(target=GLOBAL_LLM.warm_up, daemon=True).start()
+        threading.Thread(target=self._health_and_proactive_loop, daemon=True).start()
+        self._attach_routines()
 
         self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY")
         self.log(f"JARVIS is fully operational and standing by, {get_user_name()}.", "READY")
@@ -122,6 +138,7 @@ class JarvisEngine:
     def _on_user_speech(self, text: str) -> None:
         """Handles spoken input from microphone."""
         self.log(f"Acoustic input detected: '{text}'", "AUDIO")
+        self._last_activity_mono = time.monotonic()
 
         should_process, command = GLOBAL_WAKE.process_utterance(text)
         if not should_process:
@@ -145,6 +162,7 @@ class JarvisEngine:
             return
 
         self.log(f"Processing command [{source}]: {clean_input}", "CMD")
+        self._last_activity_mono = time.monotonic()
 
         # Keep awake on manual/text interaction too
         GLOBAL_WAKE.wake("command")
@@ -216,6 +234,110 @@ class JarvisEngine:
 
     def speak(self, text: str, priority: bool = False) -> None:
         GLOBAL_VOICE.speak(text, priority=priority)
+
+    def _health_and_proactive_loop(self) -> None:
+        """Background monitor polling SystemMonitor thresholds (CPU/RAM/Temp/GPU/Battery)."""
+        try:
+            from actions.system_monitor import SystemMonitor
+            monitor = SystemMonitor()
+        except Exception as exc:
+            self.log(f"SystemMonitor unavailable: {exc}", "WARN")
+            return
+
+        # Warm up baseline psutil cpu_percent sample
+        try:
+            monitor.check_structured()
+        except Exception:
+            pass
+
+        while self._is_running:
+            time.sleep(6.0)
+            if not self._is_running:
+                break
+            try:
+                alerts = monitor.check_structured()
+                for item in alerts:
+                    self.emit_alert(
+                        "health",
+                        item.get("title", "System Alert"),
+                        item.get("message", ""),
+                        item.get("severity", "warning")
+                    )
+                    if item.get("severity") == "critical" and not GLOBAL_AUDIO_MANAGER.is_muted:
+                        self.speak(f"{get_user_name()}, {item.get('message', '')}")
+            except Exception as exc:
+                self.log(f"Health monitor check error: {exc}", "WARN")
+
+    def _attach_routines(self) -> None:
+        """Wires core/routines and actions/proactive to emit reminder/check-in toasts & speech."""
+        try:
+            from core.routines import desktop as routines_desktop
+            from actions.proactive import ProactiveEngine
+
+            proactive = ProactiveEngine()
+
+            def _ready() -> bool:
+                return self._is_running and GLOBAL_WAKE.is_awake and not GLOBAL_VOICE._is_speaking
+
+            def _idle() -> float:
+                return max(0.0, time.monotonic() - self._last_activity_mono)
+
+            def _say(text: str) -> None:
+                clean = (text or "").strip()
+                if not clean:
+                    return
+                self.emit_alert("reminder", "Reminder", clean, "warning")
+                for cb in self._message_callbacks:
+                    try:
+                        cb("assistant", f"Reminder: {clean}")
+                    except Exception:
+                        pass
+                if not GLOBAL_AUDIO_MANAGER.is_muted:
+                    self.speak(f"Hey {get_user_name()}, reminder: {clean}")
+
+            def _prompt(text: str) -> None:
+                if text and text.strip():
+                    self.process_command(text.strip(), source="routine")
+
+            def _builtin(name: str, opts: dict) -> None:
+                if name == "checkin":
+                    if not _ready():
+                        return
+                    try:
+                        from memory.memory_manager import load_memory
+                        mem = load_memory()
+                        focuses = (opts or {}).get("focuses") or []
+                        prompt = proactive.build_prompt(
+                            memory=mem,
+                            monitors=None,
+                            recent_turns=[
+                                f"{m['role']}: {m['content']}"
+                                for m in GLOBAL_LLM._conversation_history[-6:]
+                            ],
+                            focuses=focuses,
+                        )
+                        proactive.mark_triggered()
+                        reply = GLOBAL_LLM.generate_response(prompt)
+                        if reply and len(reply.strip()) > 3:
+                            self.emit_alert("proactive", "Jarvis Check-In", reply.strip(), "info")
+                            if not GLOBAL_AUDIO_MANAGER.is_muted:
+                                self.speak(reply.strip())
+                    except Exception as exc:
+                        self.log(f"Proactive check-in notice: {exc}", "INFO")
+                elif name == "briefing":
+                    self.process_command("morning briefing", source="routine")
+
+            host = routines_desktop.CallbackHost(
+                ready=_ready,
+                idle_seconds=_idle,
+                say=_say,
+                prompt=_prompt,
+                builtin=_builtin,
+                log=lambda m: self.log(m, "ROUTINE"),
+            )
+            routines_desktop.attach(host, log=lambda m: self.log(m, "ROUTINE"))
+        except Exception as exc:
+            self.log(f"Routines attachment notice: {exc}", "WARN")
 
 
 # Global Singleton instance

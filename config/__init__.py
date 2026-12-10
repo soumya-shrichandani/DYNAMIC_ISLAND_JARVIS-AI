@@ -100,7 +100,32 @@ def load_config() -> Dict[str, Any]:
 def get_user_name() -> str:
     """Returns the user's configured display name."""
     name = str(load_config().get("system", {}).get("user_name", "")).strip()
-    return name if name else "friend"
+    if not name:
+        return "friend"
+    return name.title() if name.islower() else name
+
+
+def get_desktop_dir() -> Path:
+    """Returns the real user Desktop path (handles Windows OneDrive redirection)."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+            sub_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
+                val, _ = winreg.QueryValueEx(key, "Desktop")
+                resolved = Path(os.path.expandvars(val))
+                if resolved.exists():
+                    return resolved
+        except Exception:
+            pass
+        od = Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop"))
+        if od.exists():
+            return od
+    elif sys.platform.startswith("linux"):
+        xdg = os.environ.get("XDG_DESKTOP_DIR", "")
+        if xdg and Path(xdg).exists():
+            return Path(xdg)
+    return Path.home() / "Desktop"
 
 
 def save_config(cfg: Dict[str, Any]) -> None:

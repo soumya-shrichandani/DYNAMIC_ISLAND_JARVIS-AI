@@ -58,8 +58,9 @@ _YT_VIDEO_FILTER = "EgIQAQ%3D%3D"
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    from core.gemini import api_key
+    return api_key()
+
 
 
 def _open_url(url: str) -> None:
@@ -196,7 +197,8 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
 def _save_summary(content: str, video_url: str) -> str:
     ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"youtube_summary_{ts}.txt"
-    desktop  = Path.home() / "Desktop"
+    from config import get_desktop_dir
+    desktop  = get_desktop_dir()
     desktop.mkdir(parents=True, exist_ok=True)
     filepath = desktop / filename
 

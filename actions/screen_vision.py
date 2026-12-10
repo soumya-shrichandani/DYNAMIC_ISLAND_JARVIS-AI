@@ -113,7 +113,7 @@ def _analyze_image_with_vision(image_path: str, prompt: str) -> Optional[str]:
         client = genai.Client(api_key=api_key)
         img_bytes = _compress_image_to_jpeg(image_path)
 
-        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
+        for model_name in ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"):
             try:
                 res = client.models.generate_content(
                     model=model_name,

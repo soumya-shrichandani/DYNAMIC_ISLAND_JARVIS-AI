@@ -109,9 +109,9 @@ class VoiceEngine:
     """High-fidelity voice engine delivering studio-grade speech output."""
 
     # Curated premium voices (Natural, fluent, commanding, non-robotic)
-    DEFAULT_VOICE = "en-US-ChristopherNeural"  # Deep, thick, authoritative, fluent male voice
-    DEFAULT_RATE = "-4%"
-    DEFAULT_PITCH = "-14Hz"
+    DEFAULT_VOICE = "en-GB-RyanNeural"  # Warm, natural, articulate Jarvis voice
+    DEFAULT_RATE = "+0%"
+    DEFAULT_PITCH = "+0Hz"
     ALT_VOICES = {
         "christopher": "en-US-ChristopherNeural",
         "strong": "en-US-ChristopherNeural",

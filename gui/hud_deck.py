@@ -9,6 +9,7 @@ Integrates the 3D Cyber Core, live audio oscilloscope, dynamic subtitles, and ta
 
 from __future__ import annotations
 
+import time
 from typing import Callable, Optional
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -16,7 +17,6 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 )
-import time
 
 try:
     import psutil
@@ -25,8 +25,8 @@ except ImportError:
     HAVE_PSUTIL = False
 
 from config import get_user_name
-from gui.core_visualizer import CyberCore3D
 from gui.audio_visualizer import AudioVisualizer
+from gui.core_visualizer import CyberCore3D
 from gui.theme_engine import get_current_theme
 
 
@@ -44,13 +44,14 @@ class HudDeck(QWidget):
         main_layout.setContentsMargins(16, 12, 16, 12)
         main_layout.setSpacing(10)
 
-        # 1. Top Stark Telemetry Header
+        # 1. Top Telemetry Header
         header_frame = QFrame()
         header_frame.setProperty("class", "glassCardGlow")
         h_layout = QHBoxLayout(header_frame)
         h_layout.setContentsMargins(14, 8, 14, 8)
+        h_layout.setSpacing(10)
 
-        self.lbl_system = QLabel("◈ STARK HUD // AUTONOMOUS NEURAL MATRIX")
+        self.lbl_system = QLabel("◈ JARVIS HUD // AUTONOMOUS NEURAL MATRIX")
         self.lbl_system.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
 
         self.lbl_telemetry = QLabel("CPU: --%  |  RAM: --%  |  --:--")
@@ -59,7 +60,7 @@ class HudDeck(QWidget):
 
         self.lbl_status = QLabel("[ STATUS: STANDBY ]")
         self.lbl_status.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         h_layout.addWidget(self.lbl_system)
         h_layout.addStretch()
@@ -134,7 +135,7 @@ class HudDeck(QWidget):
             ram = psutil.virtual_memory().percent
             self.lbl_telemetry.setText(f"CPU: {cpu:.0f}%  |  RAM: {ram:.0f}%  |  {clock}")
         else:
-            self.lbl_telemetry.setText(f"STARK LINK ACTIVE  |  {clock}")
+            self.lbl_telemetry.setText(f"JARVIS LINK ACTIVE  |  {clock}")
 
     def set_status_text(self, text: str) -> None:
         self.lbl_status.setText(f"[ STATUS: {text.upper()} ]")

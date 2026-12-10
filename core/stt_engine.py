@@ -103,47 +103,48 @@ class STTEngine:
                 print(f"[STTEngine] Callback error: {exc}")
 
     def _listen_loop(self) -> None:
-        """Continuous audio listener loop with adaptive ambient calibration."""
-        try:
-            with sr.Microphone() as source:
-                self._recognizer.adjust_for_ambient_noise(source, duration=0.6)
-                # Prevent high ambient noise from locking out normal speech
-                self._recognizer.energy_threshold = min(max(self._recognizer.energy_threshold, 150), 450)
-                print(f"[STTEngine] Microphone calibrated (energy_threshold={self._recognizer.energy_threshold:.1f})")
+        """Continuous self-healing audio listener loop with adaptive ambient calibration."""
+        while not self._stop_event.is_set():
+            try:
+                with sr.Microphone() as source:
+                    self._recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                    # Keep threshold sensitive enough so "Hey Jarvis" is never missed
+                    self._recognizer.energy_threshold = min(max(self._recognizer.energy_threshold, 120), 400)
+                    print(f"[STTEngine] Microphone active (energy_threshold={self._recognizer.energy_threshold:.1f})")
 
-                while not self._stop_event.is_set():
-                    if self._is_paused or self._is_muted:
-                        time.sleep(0.1)
-                        continue
-
-                    # Keep dynamic threshold bounded so it never drifts deaf
-                    if self._recognizer.energy_threshold > 750:
-                        self._recognizer.energy_threshold = 350
-
-                    try:
-                        audio = self._recognizer.listen(source, timeout=1.5, phrase_time_limit=12.0)
+                    while not self._stop_event.is_set():
                         if self._is_paused or self._is_muted:
+                            time.sleep(0.08)
                             continue
 
-                        # Perform recognition
-                        text = self._recognizer.recognize_google(audio)
-                        if text:
-                            self._notify_transcript(text)
-                    except sr.WaitTimeoutError:
-                        continue
-                    except sr.UnknownValueError:
-                        continue
-                    except sr.RequestError as exc:
-                        print(f"[STTEngine] Google STT request error: {exc}")
-                        time.sleep(0.5)
-                    except Exception as exc:
-                        print(f"[STTEngine] Listen iteration error: {exc}")
-                        time.sleep(0.2)
-        except Exception as exc:
-            print(f"[STTEngine] Listener thread encountered error: {exc}")
-        finally:
-            self._is_listening = False
-            self._notify_state(False)
+                        # Prevent dynamic threshold from drifting too high over long idle runs
+                        if self._recognizer.energy_threshold > 550:
+                            self._recognizer.energy_threshold = 280
+
+                        try:
+                            audio = self._recognizer.listen(source, timeout=1.5, phrase_time_limit=14.0)
+                            if self._is_paused or self._is_muted:
+                                continue
+
+                            text = self._recognizer.recognize_google(audio)
+                            if text:
+                                self._notify_transcript(text)
+                        except sr.WaitTimeoutError:
+                            continue
+                        except sr.UnknownValueError:
+                            continue
+                        except sr.RequestError as exc:
+                            print(f"[STTEngine] Google STT request error: {exc}")
+                            time.sleep(0.5)
+                        except Exception as exc:
+                            print(f"[STTEngine] Listen iteration error: {exc}")
+                            time.sleep(0.2)
+            except Exception as exc:
+                print(f"[STTEngine] Microphone stream interrupted ({exc}) — reconnecting...")
+                time.sleep(0.8)
+
+        self._is_listening = False
+        self._notify_state(False)
 
 
 # Global Singleton instance

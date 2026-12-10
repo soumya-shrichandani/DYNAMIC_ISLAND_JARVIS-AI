@@ -41,6 +41,7 @@ class RegisteredTool:
     handler: Callable
     source_file: str
     is_plugin: bool = False
+    brief: str = ""
 
 
 class ActionRegistry:
@@ -58,7 +59,8 @@ class ActionRegistry:
         parameters: Dict[str, Any],
         handler: Callable,
         source_file: str = "inline",
-        is_plugin: bool = False
+        is_plugin: bool = False,
+        brief: str = ""
     ) -> None:
         """Manually registers a tool definition."""
         self._tools[name] = RegisteredTool(
@@ -67,7 +69,8 @@ class ActionRegistry:
             parameters=parameters,
             handler=handler,
             source_file=source_file,
-            is_plugin=is_plugin
+            is_plugin=is_plugin,
+            brief=brief
         )
 
     # =========================================================================================
@@ -107,7 +110,8 @@ class ActionRegistry:
                         parameters=defn.get("parameters", {"type": "OBJECT", "properties": {}}),
                         handler=defn["handler"],
                         source_file=str(file_path),
-                        is_plugin=is_plugin
+                        is_plugin=is_plugin,
+                        brief=defn.get("brief", "")
                     )
                     found += 1
                 elif isinstance(defn, list):
@@ -119,7 +123,8 @@ class ActionRegistry:
                                 parameters=sub.get("parameters", {"type": "OBJECT", "properties": {}}),
                                 handler=sub["handler"],
                                 source_file=str(file_path),
-                                is_plugin=is_plugin
+                                is_plugin=is_plugin,
+                                brief=sub.get("brief", "")
                             )
                             found += 1
             except Exception as exc:
@@ -133,13 +138,29 @@ class ActionRegistry:
         return list(self._tools.values())
 
     def export_gemini_declarations(self) -> List[Dict[str, Any]]:
-        """Converts registered tools to Gemini FunctionDeclaration format."""
+        """Converts registered tools to crisp Gemini FunctionDeclaration format for low latency."""
+        import copy
+        skip_aliases = {"open_app", "web_intel", "messaging"}
         decls = []
         for tool in self._tools.values():
+            if tool.name in skip_aliases:
+                continue
+            desc = (tool.brief or tool.description or "").strip()
+            if len(desc) > 220:
+                desc = desc[:217].rsplit(" ", 1)[0] + "..."
+            params = copy.deepcopy(tool.parameters)
+            props = params.get("properties") if isinstance(params, dict) else None
+            if isinstance(props, dict):
+                for p_name, p_schema in props.items():
+                    if isinstance(p_schema, dict) and isinstance(p_schema.get("description"), str):
+                        limit = 160 if p_name in ("action", "command") else 100
+                        p_desc = p_schema["description"].strip()
+                        if len(p_desc) > limit:
+                            p_schema["description"] = p_desc[:limit - 3].rsplit(" ", 1)[0] + "..."
             decls.append({
                 "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters
+                "description": desc,
+                "parameters": params
             })
         return decls
 

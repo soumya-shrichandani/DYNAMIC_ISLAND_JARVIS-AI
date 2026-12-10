@@ -5,8 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-00f3ff.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![GUI](https://img.shields.io/badge/GUI-PyQt6%20Cyber--Glass-00ff88.svg?style=for-the-badge&logo=qt&logoColor=white)](https://www.riverbankcomputing.com/software/pyqt/)
 [![Voice](https://img.shields.io/badge/Voice-Microsoft%20Edge--TTS%20Neural-ffb700.svg?style=for-the-badge&logo=microsoft&logoColor=white)](https://github.com/rany2/edge-tts)
-[![Tools](https://img.shields.io/badge/Tools-31%20Autonomous%20Actions-0077b6.svg?style=for-the-badge&logo=codewars&logoColor=white)](actions/)
-[![Sentinel](https://img.shields.io/badge/Defense-Smart%20Sentinel%20v2.1-ff0044.svg?style=for-the-badge&logo=shield&logoColor=white)](sentinel/)
+[![Tools](https://img.shields.io/badge/Tools-32%20Autonomous%20Actions-0077b6.svg?style=for-the-badge&logo=codewars&logoColor=white)](actions/)
 [![Gestures](https://img.shields.io/badge/Vision-MediaPipe%20Air--Canvas%20v3.4-bd00ff.svg?style=for-the-badge&logo=google&logoColor=white)](gesture_v3/)
 [![Mobile](https://img.shields.io/badge/Mobile-FastAPI%20Remote%20Bridge-ff0055.svg?style=for-the-badge&logo=fastapi&logoColor=white)](dashboard/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
@@ -22,7 +21,7 @@
 ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝╚══════╝
 ```
 
-> **"At your service. All 31 autonomous tools, optical gesture tracking, screen vision, and holographic command decks are armed and ready."**  
+> **"At your service. All 32 autonomous tools, optical gesture tracking, screen vision, and holographic command decks are armed and ready."**  
 > *Engineered by **Soumya shrichandani**.*
 
 ---
@@ -49,33 +48,32 @@ Click **📌 Create Desktop Shortcut** at the bottom-left of Settings (and then 
 1. [Executive Overview](#-executive-overview)
 2. [System Architecture](#-system-architecture)
 3. [Holographic Cyber-Glass GUI (PyQt6 @ 60 FPS)](#-holographic-cyber-glass-gui-pyqt6--60-fps)
-4. [Floating Desktop AI Companion Orb](#-floating-desktop-ai-companion-orb)
+4. [Floating Desktop AI Companion Orb & Live Bubbles](#-floating-desktop-ai-companion-orb--live-bubbles)
 5. [5-Palette Dynamic Cyber Theme Engine](#-5-palette-dynamic-cyber-theme-engine)
-6. [Advanced Protection Mode (Smart Sentinel v2.1)](#-advanced-protection-mode-smart-sentinel-v21)
-7. [AI Hand Gesture & Air-Canvas Workstation (v3.4)](#-ai-hand-gesture--air-canvas-workstation-v34)
-8. [Studio-Grade British Neural Voice & Speech Normalizer](#-studio-grade-british-neural-voice--speech-normalizer)
-9. [Dual-Layer Cognitive Engine & Unified LLM Matrix](#-dual-layer-cognitive-engine--unified-llm-matrix)
-10. [Complete 31-Tool Autonomous Suite](#-complete-31-tool-autonomous-suite)
-11. [Critical Action Safety Gate & Rollback Undo Engine](#-critical-action-safety-gate--rollback-undo-engine)
-12. [Wireless Smartphone Remote Command Bridge](#-wireless-smartphone-remote-command-bridge)
-13. [Drop-In Plugin Architecture](#-drop-in-plugin-architecture)
-14. [Repository Structure](#-repository-structure)
-15. [Installation, Configuration & Quickstart](#-installation-configuration--quickstart)
-16. [Voice & Terminal Command Cheat Sheet](#-voice--terminal-command-cheat-sheet)
-17. [Watermark, Author Attribution & License](#-watermark-author-attribution--license)
+6. [AI Hand Gesture & Air-Canvas Workstation (v3.4)](#-ai-hand-gesture--air-canvas-workstation-v34)
+7. [Studio-Grade Multi-Voice Neural Speech Engine](#-studio-grade-multi-voice-neural-speech-engine)
+8. [Dual-Layer Cognitive Engine & Unified LLM Matrix](#-dual-layer-cognitive-engine--unified-llm-matrix)
+9. [Complete 32-Tool Autonomous Suite](#-complete-32-tool-autonomous-suite)
+10. [Critical Action Safety Gate & Rollback Undo Engine](#-critical-action-safety-gate--rollback-undo-engine)
+11. [Wireless Smartphone Remote Command Bridge](#-wireless-smartphone-remote-command-bridge)
+12. [Drop-In Plugin Architecture](#-drop-in-plugin-architecture)
+13. [Repository Structure](#-repository-structure)
+14. [Installation, Configuration & Quickstart](#-installation-configuration--quickstart)
+15. [Voice & Terminal Command Cheat Sheet](#-voice--terminal-command-cheat-sheet)
+16. [Watermark, Author Attribution & License](#-watermark-author-attribution--license)
 
 ---
 
 ## 🌟 Executive Overview
 
-**J.A.R.V.I.S.** is a full-spectrum autonomous AI desktop assistant, physical workstation guardian, and cyber-holographic command deck built in Python. It combines a **60 FPS PyQt6 cyber-glassmorphic interface**, **studio-grade British neural voice synthesis**, **MediaPipe optical hand-gesture control & Air-Canvas drawing**, **Smart Sentinel anti-shoulder-surfing physical defense**, and **zero-latency offline OS automation** with a resilient multi-provider cloud/local LLM matrix.
+**J.A.R.V.I.S.** is a full-spectrum autonomous AI desktop assistant and cyber-holographic command deck built in Python. It combines a **60 FPS PyQt6 cyber-glassmorphic interface**, **studio-grade multi-voice neural speech synthesis**, **MediaPipe optical hand-gesture control & Air-Canvas drawing**, **Floating Orb live reply & system health bubbles**, and **zero-latency offline OS automation** with a resilient multi-provider cloud/local LLM matrix.
 
 Unlike conventional chatbots that only output text, J.A.R.V.I.S. directly governs your workstation:
 - **Zero-Network Local Execution (< 1 ms)**: Power controls, volume, brightness, file search, app launching, window snapping, and mode toggles execute locally in milliseconds without touching the internet.
-- **Physical Privacy & Security Defense**: Say *"Jarvis, start advanced protection"* to engage **Smart Sentinel**, which calibrates your face, blurs your entire screen with 100% opaque frosted glass when someone peeks over your shoulder, captures intruder snapshots, supports Thumbs-Up companion authorization, and auto-locks Windows after 20 seconds of absence.
+- **Unrestricted System Control & Screen Vision**: Runs PowerShell/CMD/Python (`system_shell`), navigates browsers (`browser_control`), reads your display, and clicks or types into live UI windows (`screen_vision`, `screen_interact`).
 - **Spatial Air-Canvas & Optical Mouse**: Say *"Jarvis, activate hand gesture"* to control your cursor, draw smooth multi-point spline curves in mid-air or directly over desktop apps, and pick colors via a GTA V-style radial wheel.
-- **Autonomous Coding, Browser & Deep Research**: Writes/tests code, drives Playwright browsers, crawls multi-source web citations into verified Markdown reports, and monitors live CPU/RAM/Disk/GPU telemetry.
-- **Control From Anywhere**: Minimize to a draggable **Floating Desktop Orb** or control your PC from your smartphone over local Wi-Fi via the built-in **FastAPI + WebSocket Mobile Bridge**.
+- **Autonomous Coding, Browser & Deep Research**: Writes/tests code, crawls multi-source web citations into verified Markdown reports, and monitors live CPU/RAM/Disk/GPU telemetry & battery alerts.
+- **Control From Anywhere**: Minimize to a draggable **Floating Desktop Orb** (complete with live reply & health toast bubbles) or control your PC from your smartphone over local Wi-Fi via the built-in **FastAPI + WebSocket Mobile Bridge**.
 
 ---
 
@@ -90,20 +88,20 @@ flowchart TD
         Telem["📊 Telemetry View\n(240° Radial Dials & Per-Core Monitors)"]
         Mem["🧠 Neural Memory\n(Fact Inspector & Knowledge Base)"]
         Settings["⚙️ Settings Console\n(LLM Matrix, Voice & 5 Cyber Themes)"]
-        FloatBot["🤖 Floating Desktop Orb\n(Always-on-Top Translucent Companion)"]
+        FloatBot["🤖 Floating Desktop Orb & Live Bubble\n(Always-on-Top Companion & Health Toasts)"]
         MobileBridge["📱 Wireless Mobile Bridge\n(FastAPI + WebSockets :8080)"]
     end
 
     subgraph Core_Engine ["⚙️ Central Autonomous Engine (core/engine.py)"]
         LocalCmd["⚡ Local Zero-Network Commander (< 1 ms)"]
-        Registry["📦 Action Registry (31 Tools + Plugins)"]
+        Registry["📦 Action Registry (32 Tools + Plugins)"]
         SafetyGate["🛡️ Critical Safety Gate & Undo Stack"]
         AudioMgr["🎙️ Acoustic Manager & Wake-Word Listener"]
         VoiceEngine["🔊 Microsoft Edge-TTS + Speech Normalizer"]
     end
 
     subgraph Subsystems ["🤖 Autonomous Subsystems & Vision Pipelines"]
-        Sentinel["🛡️ Smart Sentinel v2.1\n(Anti-Shoulder-Surfer, Frosted Blur & Auto-Lock)"]
+        Monitor["🩺 System Health Monitor & Routines\n(CPU/RAM/Temp/GPU/Battery & Reminders)"]
         GestureSys["🖐️ Hand Gesture Workstation v3.4\n(21-Landmark Air-Mouse & Spline Air-Canvas)"]
         LLMMatrix["🧠 Unified LLM Matrix\n(Gemini Ladder, GPT-4o, Claude, Groq, Ollama)"]
     end
@@ -121,7 +119,7 @@ flowchart TD
     Core_Engine --> Registry
     Core_Engine --> SafetyGate
     Core_Engine --> VoiceEngine
-    Registry --> Sentinel
+    Core_Engine --> Monitor
     Registry --> GestureSys
     Core_Engine --> LLMMatrix
 ```
@@ -136,17 +134,16 @@ J.A.R.V.I.S. runs a custom frameless **Cyber-Glassmorphism** desktop shell (`gui
 The primary command cockpit visualizing live assistant cognition:
 - **3D Gyroscopic Cyber Core (`CyberCore3D`)**:
   - Multi-axis rotating perspective rings spinning at distinct angular velocities (`_phase_inner`, `_phase_mid`, `_phase_outer`).
-  - Dynamic acoustic plasma core that expands and pulses in real time in sync with microphone input and TTS speech visemes.
+  - Dynamic acoustic plasma core that expands and pulses in real time in sync with microphone input and TTS speech amplitude.
   - 40-particle orbital physics simulation with smooth sinusoidal luminescence decay.
 - **Dynamic Speech & Status Ticker**:
   - Live subtitle bar displaying wake-word detections, active status (`STANDBY`, `LISTENING`, `SPEAKING`, `THINKING`, `MUTED`), and spoken responses.
 - **Dual-Channel Neon Oscilloscope & 32-Bar Equalizer (`AudioVisualizer`)**:
   - Real-time 32-band frequency spectrum analyzer + sine-wave oscilloscope running at 40 FPS with ambient idle resonance.
-- **9-Button Tactical Quick Action Dock**:
+- **Tactical Quick Action Dock**:
   - 🎤 **Listen Now** — Immediately triggers vocal command capture.
   - 🔇 **Toggle Mute** — Deafens/unmutes microphone hardware.
   - 🖐️ **Hand Gesture** — Launches the MediaPipe Hand Gesture & Air-Canvas Workstation.
-  - 🛡️ **Protection** — Launches **Smart Sentinel Advanced Protection Mode**.
   - 👁️ **Scan Screen** — Captures and analyzes the active desktop screen.
   - 📷 **Optical Cam** — Takes a webcam snapshot for visual inspection.
   - 📰 **Briefing** — Generates the executive morning briefing.
@@ -192,23 +189,22 @@ Live configuration modal without editing JSON files manually:
 
 ---
 
-## 🤖 Floating Desktop AI Companion Orb
+## 🤖 Floating Desktop AI Companion Orb & Live Bubbles
 
-When you minimize the main J.A.R.V.I.S. window (or click **🤖 Desktop Bot** in the custom titlebar), the **Floating Desktop Companion Orb** (`gui/floating_bot.py`) stays active on your screen:
+When you minimize the main J.A.R.V.I.S. window (or click **🤖 Desktop Bot** in the custom titlebar), the **Floating Desktop Companion Orb** (`gui/floating_bot.py`) stays active on your screen alongside a non-focus-stealing **FloatingBubbleWidget**:
 - **Always-on-Top Translucent Widget (`140×160 px`)**: Anchors cleanly at the bottom-right corner without obstructing your workflow.
-- **Live Viseme & State Pulsation**: Glows and pulses with microphone/TTS amplitude and reflects `ONLINE`, `LISTENING`, `SPEAKING`, or `THINKING`.
-- **Draggable Anywhere**: Left-click and drag to position anywhere on any monitor.
+- **Live Heard & Reply Bubbles**: Automatically renders a fade-in/fade-out cyber-glass card beside the orb showing what J.A.R.V.I.S. just heard and replied while minimized.
+- **Live System Health, Reminder & Proactive Toasts**: Surfaces real-time alerts from `actions/system_monitor.py`, `actions/proactive.py`, and scheduled reminders (`CPU`, `RAM`, `Temp`, `GPU`, and `Low Battery`).
+- **Live Acoustic & State Pulsation**: Glows and pulses with microphone/TTS amplitude and reflects `ONLINE`, `LISTENING`, `VOCALIZING`, or `THINKING`.
+- **Draggable Anywhere**: Left-click and drag to position anywhere on any monitor (the bubble auto-flips and tracks beside the orb).
 - **Double-Click to Restore**: Double-click the orb to bring back the full Command Center.
 - **Right-Click Tactical Context Menu**:
   - 🖥️ *Open Command Center*
   - 💬 *Quick Command Bar* (toggles an inline text input right under the orb)
   - 🖐️ *Hand Gesture Workstation*
-  - 🛡️ *Advanced Protection (Sentinel)*
   - 📌 *Create Desktop Shortcut*
-  - 📰 *Executive Briefing*
-  - ⚡ *Diagnostics*
-  - 📸 *Capture Screenshot*
-  - ✕ *Hide to Tray*
+  - 🩺 *Live Health & Toast Check* / 🔕 *Mute Health Toasts*
+  - 📰 *Executive Briefing* / ⚡ *Diagnostics* / 📸 *Capture Screenshot* / ✕ *Hide to Tray*
 
 ---
 
@@ -223,43 +219,6 @@ Defined in `gui/theme_engine.py`, every palette dynamically regenerates the glob
 | 🩸 **Neon Crimson** | `neon_crimson` | `#ff0044` | Tactical alert crimson, dark obsidian glass, high-urgency neon highlights |
 | 🔮 **Quantum Realm Violet** | `deep_violet` | `#bd00ff` | Quantum ultraviolet cards, deep purple glass, futuristic neon violet trim |
 | 🌿 **Cyber Matrix Emerald** | `matrix_emerald` | `#00ff66` | Terminal phosphor green, dark emerald glass, classic cyberpunk matrix look |
-
----
-
-## 🛡️ Advanced Protection Mode (Smart Sentinel v2.1)
-
-Say **"Jarvis, start advanced protection"** (or click `🛡️ Protection` in the HUD / Floating Orb menu) to activate the **Smart Sentinel** (`sentinel/`) physical workstation defense daemon:
-
-### Core Defense Capabilities
-1. **3-Second Operator Face Calibration**:
-   - Scans and locks the primary authorized operator's facial profile (`0% -> 100%`) at startup.
-2. **Anti-Shoulder-Surfing Multi-Face Detection**:
-   - Continuously monitors 100% of the webcam frame (`0.00` to `1.00`) using **Dual-Cascade Fusion** (frontal + left/right profile detection) and **CLAHE Adaptive Lighting Equalization** for dark rooms or bright backlighting.
-   - Built-in **18-frame (~0.6s) inertial tracking memory** prevents false alarms when you tilt your head, blink, or speak.
-3. **100% Opaque Gaussian Frosted Privacy Blur (`sentinel/privacy_shield.py`)**:
-   - The instant a second face (lurker/shoulder-surfer) is confirmed over 4 consecutive frames, Sentinel captures the screen and spawns a **100% opaque (`-alpha 1.0`) frosted glass blur** over your entire display—completely hiding code, chats, and confidential documents.
-   - Automatically restores your desktop once the lurker leaves (8 consecutive single-face frames).
-4. **👍 Thumbs-Up Companion Authorization (`sentinel/gesture.py`)**:
-   - Working with a trusted friend or colleague? Show a **Thumbs-Up** gesture to the webcam (powered by MediaPipe `hand_landmarker.task`) or press `[T]` to authorize them and dismiss the blur immediately. Press `[R]` to reset trust.
-5. **⏱️ 20-Second Walk-Away Auto-Lock**:
-   - If you step away from your desk, Sentinel plays a warning audio beep at **15 seconds** and automatically locks Windows (`Win + L`) at **20 seconds**. Returning anytime before 20s cancels the timer instantly.
-6. **📸 Automatic Intruder Evidence Capture**:
-   - Silently saves timestamped JPEG snapshots of anyone peeking over your shoulder into `intruders/` (with a 5-second cooldown).
-7. **🔊 Synthesized Cyber Audio Alerts (`sentinel/audio_alert.py`)**:
-   - Non-blocking tactical warning tones on threat detection and ascending chimes on authorization/recovery.
-8. **🕵️ Cinematic Tactical HUD & Stealth Mode**:
-   - Live OpenCV radar HUD (`sentinel/telemetry.py`) with targeting brackets and DEFCON threat status—press `[S]` anytime to toggle **Stealth Mode** (100% invisible background monitoring).
-
-### Smart Sentinel Tactical Hotkeys
-| Key / Gesture | Action | Description |
-|---|---|---|
-| 👍 **Thumbs-Up** | **Trust Companion** | Authorizes the person behind you and unblurs the screen |
-| `[ C ]` | **Test Privacy Blur** | Manually toggles the frosted privacy shield |
-| `[ T ]` | **Trust (Keyboard)** | Keyboard fallback to authorize companion |
-| `[ R ]` | **Reset Trust** | Revokes companion trust and restores strict defense |
-| `[ L ]` | **Instant Lock** | Immediately locks Windows (`Win + L`) |
-| `[ S ]` | **Stealth Mode** | Hides/shows the Sentinel camera HUD window |
-| `[ Q ]` / `[ Esc ]` | **Quit Sentinel** | Shuts down Advanced Protection cleanly |
 
 ---
 
@@ -280,14 +239,14 @@ Camera Stream (1280×720 MJPG) ➔ MediaPipe 21 Landmarks ➔ Adaptive Smoother 
 
 ---
 
-## 🔊 Studio-Grade British Neural Voice & Speech Normalizer
+## 🔊 Studio-Grade Multi-Voice Neural Speech Engine
 
-Powered by `core/voice_engine.py`, `core/audio_manager.py`, and `core/viseme.py`:
+Powered by `core/voice_engine.py` and `core/audio_manager.py`:
 - **Microsoft Edge-TTS (`en-GB-RyanNeural`)**: Delivers a calm, articulate, British assistant voice.
 - **Intelligent Speech Text Normalizer**:
   - Converts technical identifiers into natural speech (`set_volume` ➔ *"set volume"*, `100%` ➔ *"one hundred percent"*).
   - Strips Markdown code blocks, raw URLs, and internal `<think>` reasoning tags before synthesis so J.A.R.V.I.S. never reads symbols aloud.
-- **Real-Time PCM Viseme Streaming**: Decodes neural audio into float32 PCM samples on the fly to drive the 60 FPS 3D Arc Reactor and 32-band Oscilloscope.
+- **Real-Time PCM Audio Streaming**: Decodes neural audio into float32 PCM samples on the fly to drive the 60 FPS 3D Arc Reactor and 32-band Oscilloscope.
 - **Automatic Offline SAPI Fallback (`pyttsx3`)**: Seamlessly switches to local Windows speech synthesis whenever internet access is unavailable.
 - **Wake-Word & Push-to-Talk**: Supports continuous `"Hey Jarvis"` wake-word listening (`core/wake_word.py`) or configurable hotkeys (`ctrl+space` via `core/hotkey.py`).
 
@@ -298,7 +257,7 @@ Powered by `core/voice_engine.py`, `core/audio_manager.py`, and `core/viseme.py`
 J.A.R.V.I.S. routes every command through a **2-tier intelligence pipeline** (`core/engine.py`):
 
 1. **Tier 1 — Instant Local Commander (`core/local_commander.py`)**:
-   - Pattern-matches OS, file, app, volume, brightness, power, memory, hand gesture, and advanced protection commands **100% offline in < 1 ms**.
+   - Pattern-matches OS, file, app, volume, brightness, power, memory, and hand gesture commands **100% offline in < 1 ms**.
 2. **Tier 2 — Unified Cognitive LLM Matrix (`core/llm_matrix.py`)**:
    - Handles open-ended reasoning, multi-step autonomous coding, deep research, and complex tool chaining.
    - **Automatic Failover Model Ladder**: `gemini-3.5-flash-lite` ➔ `gemini-flash-lite-latest` ➔ `gemini-3.8-flash` ➔ `gemini-3.5-flash` ➔ `gemini-flash-latest` ➔ `gemini-2.0-flash`.
@@ -306,7 +265,7 @@ J.A.R.V.I.S. routes every command through a **2-tier intelligence pipeline** (`c
 
 ---
 
-## ⚡ Complete 31-Tool Autonomous Suite
+## ⚡ Complete 32-Tool Autonomous Suite
 
 All tools are auto-discovered at startup by `core/action_registry.py` from `actions/` and `plugins/`:
 
@@ -325,24 +284,25 @@ All tools are auto-discovered at startup by `core/action_registry.py` from `acti
 | 11 | `routines` | Daily executive morning briefings, periodic health audits, and quiet-hours enforcement | `Hybrid` | **Hybrid** |
 | 12 | `screen_vision` | Optical screen capture, active window inspection, and webcam snapshot capture | `< 80 ms` | **Offline** |
 | 13 | `hand_gesture` | Activates/deactivates MediaPipe AI Hand Gesture & Air-Canvas Workstation (`gesture_v3`) | `< 200 ms` | **Offline** |
-| 14 | `advanced_protection` | Activates/deactivates **Smart Sentinel v2.1** (anti-shoulder-surfing blur, snapshots, 20s auto-lock) | `< 200 ms` | **Offline** |
-| 15 | `memory_manager` | Stores, recalls, searches, and audits persistent user facts & preferences (`memory_matrix.json`) | `< 1 ms` | **Offline** |
-| 16 | `dev_agent` | Autonomous software engineer: reads, edits, tests, and repairs source code across repositories | `Cognitive` | **Cloud/Local** |
-| 17 | `code_helper` | Writes, explains, syntax-checks, and executes Python code snippets safely | `< 50 ms` | **Offline** |
-| 18 | `browser_control` | Full Playwright browser automation: navigate, click, fill forms, extract tables, manage tabs | `Web` | **Online** |
-| 19 | `deep_research` | Autonomous multi-source research, verbatim quote verification, and cited Markdown reports | `Web` | **Online** |
-| 20 | `web_intel` | Multi-mode DuckDuckGo intelligence search (news, research, prices, comparisons) | `Web` | **Online** |
-| 21 | `web_search` | Rapid real-time web search for current facts and live queries | `Web` | **Online** |
-| 22 | `youtube_video` | YouTube search, `yt-dlp` direct stream extraction, playback, and transcript summarization | `Web` | **Online** |
-| 23 | `video_player` | Displays local video files, images, or YouTube streams directly | `Hybrid` | **Hybrid** |
-| 24 | `media_player` | Plays music streams, YouTube audio, or local media files | `Hybrid` | **Hybrid** |
-| 25 | `weather_report` | Live meteorological conditions and multi-day forecasts for any city | `Web` | **Online** |
-| 26 | `flight_finder` | Real-time Google Flights search and price comparisons | `Web` | **Online** |
-| 27 | `game_updater` | Scans local Steam / Epic Games libraries, detects updates, and summarizes patch notes | `Hybrid` | **Hybrid** |
-| 28 | `send_message` | Formats and sends messages via WhatsApp, Telegram, or email clients | `Web` | **Online** |
-| 29 | `messaging` | Prepares pre-populated chats and dispatches communications | `Hybrid` | **Hybrid** |
-| 30 | `background_tasks` | Checkpointed background worker for long-running autonomous missions | `< 5 ms` | **Offline** |
-| 31 | `system_protocol` | Drop-in plugin presets (`focus_mode`, `clean_slate`, `stealth`, `overclock`) | `< 5 ms` | **Offline** |
+| 14 | `system_shell` | Unrestricted PowerShell, CMD, Python execution, process cleanup, and direct URL browser opening | `< 50 ms` | **Offline** |
+| 15 | `screen_interact` | Sees screen via Vision/Accessibility and performs real mouse clicks, typing, hotkeys, and scrolling | `Hybrid` | **Hybrid** |
+| 16 | `memory_manager` | Stores, recalls, searches, and audits persistent user facts & preferences (`memory_matrix.json`) | `< 1 ms` | **Offline** |
+| 17 | `dev_agent` | Autonomous software engineer: reads, edits, tests, and repairs source code across repositories | `Cognitive` | **Cloud/Local** |
+| 18 | `code_helper` | Writes, explains, syntax-checks, and executes Python code snippets safely | `< 50 ms` | **Offline** |
+| 19 | `browser_control` | Full Playwright browser automation: navigate, click, fill forms, extract tables, manage tabs | `Web` | **Online** |
+| 20 | `deep_research` | Autonomous multi-source research, verbatim quote verification, and cited Markdown reports | `Web` | **Online** |
+| 21 | `web_intel` | Multi-mode DuckDuckGo intelligence search (news, research, prices, comparisons) | `Web` | **Online** |
+| 22 | `web_search` | Rapid real-time web search for current facts and live queries | `Web` | **Online** |
+| 23 | `youtube_video` | YouTube search, `yt-dlp` direct stream extraction, playback, and transcript summarization | `Web` | **Online** |
+| 24 | `video_player` | Displays local video files, images, or YouTube streams directly | `Hybrid` | **Hybrid** |
+| 25 | `media_player` | Plays music streams, YouTube audio, or local media files | `Hybrid` | **Hybrid** |
+| 26 | `weather_report` | Live meteorological conditions and multi-day forecasts for any city | `Web` | **Online** |
+| 27 | `flight_finder` | Real-time Google Flights search and price comparisons | `Web` | **Online** |
+| 28 | `game_updater` | Scans local Steam / Epic Games libraries, detects updates, and summarizes patch notes | `Hybrid` | **Hybrid** |
+| 29 | `send_message` | Formats and sends messages via WhatsApp, Telegram, or email clients | `Web` | **Online** |
+| 30 | `messaging` | Prepares pre-populated chats and dispatches communications | `Hybrid` | **Hybrid** |
+| 31 | `background_tasks` | Checkpointed background worker for long-running autonomous missions | `< 5 ms` | **Offline** |
+| 32 | `system_protocol` | Drop-in plugin presets (`focus_mode`, `clean_slate`, `stealth`, `overclock`) | `< 5 ms` | **Offline** |
 
 ---
 
@@ -399,23 +359,21 @@ JARVIS/
 ├── readme.py                   # Interactive CLI diagnostics, TTS tester & launcher
 ├── create_shortcut.py          # Windows Desktop .lnk shortcut creator (pythonw.exe)
 ├── gesture_runner.py           # Standalone MediaPipe Hand Gesture & Air-Canvas runner
-├── sentinel_runner.py          # Standalone Smart Sentinel Advanced Protection runner
 ├── run.bat / run.ps1           # 1-Click Windows Batch & PowerShell launchers
 ├── requirements.txt            # Python dependencies
 ├── pyproject.toml / setup.py   # Package metadata & console entrypoints
 ├── hand_landmarker.task        # MediaPipe 21-point hand landmarker model
 │
-├── actions/                    # 30 built-in autonomous action modules (incl. advanced_protection.py)
+├── actions/                    # 32 built-in autonomous action modules (incl. system_shell.py)
 ├── core/                       # Engine, LLM Matrix, Local Commander, Voice, STT, Safety Gate, Undo, Memory
+├── memory/                     # Unified memory & config compatibility layer
 ├── gui/                        # PyQt6 Cyber-Glass HUD, 3D Core, Oscilloscope, Terminal, Lab, Telemetry, Bot, Themes
-├── sentinel/                   # Smart Sentinel v2.1 (Detector, Frosted Privacy Shield, Audio Alert, Gesture Trust, HUD)
 ├── gesture_v3/                 # MediaPipe Hand Tracking, Adaptive Smoother, Intent Classifier, Air-Canvas & Overlay
 ├── dashboard/                  # FastAPI + WebSocket Wireless Mobile Bridge & static web HUD
 ├── plugins/                    # Drop-in custom tool plugins (example_plugin.py)
 ├── config/                     # config.json.example, memory_matrix.json & config loader
 ├── reports/                    # Generated Deep Research Markdown intelligence reports
-├── drawings/                   # Saved Air-Canvas artwork
-└── intruders/                  # Timestamped Smart Sentinel intruder snapshots (git-ignored)
+└── drawings/                   # Saved Air-Canvas artwork
 ```
 
 ---
@@ -425,11 +383,12 @@ JARVIS/
 ### 1. Prerequisites
 - **OS**: Windows 10 / 11 (recommended for full Win32 power/audio/lock controls), macOS, or Linux.
 - **Python**: `3.10`, `3.11`, `3.12`, or `3.13`.
-- **Hardware**: Microphone, speakers, and webcam (for Hand Gesture, Optical Cam, and Smart Sentinel).
+- **Hardware**: Microphone, speakers, and webcam (for Hand Gesture & Optical Cam).
 
 ### 2. Install Dependencies
 ```bash
-cd c:\gg\JARVIS
+git clone https://github.com/soumya-shrichandani/JARVIS-AI.git
+cd JARVIS-AI
 pip install -r requirements.txt
 ```
 
@@ -457,7 +416,6 @@ Copy `config/config.json.example` to `config/config.json` (or configure directly
 
 | Category | Example Commands |
 |---|---|
-| **Advanced Protection** | *"Jarvis, start advanced protection"*, *"stop advanced protection"*, *"advanced protection status"* |
 | **Hand Gesture & Air-Canvas** | *"Jarvis, activate hand gesture"*, *"stop hand gesture"*, *"hand gesture status"* |
 | **System & Power** | *"Set volume to 40%"*, *"mute audio"*, *"brightness 70%"*, *"take a screenshot"*, *"lock workstation"* |
 | **Files & Apps** | *"Open Chrome"*, *"close Notepad"*, *"find resume.pdf"*, *"open downloads"* |

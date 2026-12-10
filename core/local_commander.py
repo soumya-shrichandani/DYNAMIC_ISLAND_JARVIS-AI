@@ -39,40 +39,56 @@ def try_handle_local_command(
     clean = re.sub(r"^(?:can\s+you\s+|could\s+you\s+|please\s+|would\s+you\s+|kindly\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|just\s+)+", "", clean)
     clean = clean.strip()
 
-    # ── 0. CREATOR & DEVELOPER IDENTITY ──────────────────────────────────────────
+    user_name = get_user_name()
+
+    # Check whether an LLM backend is configured; only handle casual greetings offline
+    # when running without any LLM key so real conversation always stays dynamic and human.
+    has_llm_key = False
+    try:
+        import os
+        from config import load_config
+        p_cfg = load_config().get("providers", {})
+        prov = (p_cfg.get("llm_provider") or "gemini").lower()
+        has_llm_key = bool(
+            p_cfg.get("gemini_api_key")
+            or os.environ.get("GEMINI_API_KEY")
+            or p_cfg.get(f"{prov}_api_key")
+            or prov in ("ollama", "lm_studio")
+        )
+    except Exception:
+        pass
+
+    # ── 0. CREATOR & DEVELOPER IDENTITY (offline fast-path) ──────────────────────
     if any(p in clean for p in (
         "who made you", "who is your developer", "who is your creator",
         "who created you", "who is your father", "who is your dad",
         "who built you", "who designed you", "who programmed you"
     )):
-        msg = "Soumya Shrichandani is my developer dad. He engineered my core systems, neural matrix, and autonomous capabilities."
+        msg = "Soumya Shrichandani is my developer dad—he engineered my core systems, voice, and abilities from scratch."
         res = ToolExecutionResult(status="done", message=msg, data={"creator": "Soumya Shrichandani"})
         return (msg, "creator_identity", res)
 
-    # ── 0b. INSTANT CONVERSATIONAL GREETINGS (< 1 ms) ────────────────────────────
-    if clean in ("hi", "hello", "hey", "hii", "yo", "sup", "jarvis"):
-        msg = f"Hey {get_user_name()}, what's on your mind?"
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
+    # ── 0b. OFFLINE GREETING FALLBACK (when no LLM API key is available) ─────────
+    if not has_llm_key:
+        if clean in ("hi", "hello", "hey", "hii", "yo", "sup", "jarvis"):
+            msg = f"Hey {user_name}, what are we getting into?"
+            return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
-    if clean in ("how are you", "how are you doing", "how r u", "whats up", "what's up", "kaise ho"):
-        msg = f"All systems are running smoothly, {get_user_name()}. Ready whenever you are!"
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
+        if clean in ("how are you", "how are you doing", "how r u", "whats up", "what's up", "kaise ho"):
+            msg = f"Running smooth and ready for anything, {user_name}. What's the plan?"
+            return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
-    if clean in ("good morning", "morning"):
-        msg = f"Good morning, {get_user_name()}! Ready to get things moving."
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
+        if clean in ("good morning", "morning", "good afternoon", "good evening", "good night"):
+            msg = f"{clean.title()}, {user_name}! Ready whenever you are."
+            return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
-    if clean in ("good afternoon", "good evening", "good night"):
-        msg = f"{clean.title()}, {get_user_name()}! How can I help?"
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
+        if clean in ("thank you", "thanks", "thnx", "ty", "shukriya"):
+            msg = f"Anytime, {user_name}!"
+            return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
-    if clean in ("thank you", "thanks", "thnx", "ty", "shukriya"):
-        msg = f"Anytime, {get_user_name()}!"
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
-
-    if clean in ("who are you", "what is your name", "what's your name"):
-        msg = f"I'm Jarvis, your autonomous personal assistant, built by Soumya Shrichandani."
-        return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
+        if clean in ("who are you", "what is your name", "what's your name"):
+            msg = "I'm Jarvis, your autonomous personal partner—created by my developer dad, Soumya Shrichandani."
+            return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
     # ── 1. SYSTEM POWER & SECURITY ───────────────────────────────────────────────
     if any(p in clean for p in ("cancel shutdown", "abort shutdown", "stop shutdown")):
@@ -384,9 +400,9 @@ def try_handle_local_command(
         facts = GLOBAL_MEMORY.get_all_facts()
         if facts:
             fact_lines = [f"• {f['fact']}" for f in facts[-5:]]
-            msg = f"Here is what I currently retain in long-term memory, Sir:\n" + "\n".join(fact_lines)
+            msg = f"Here's what I've got saved for you, {user_name}:\n" + "\n".join(fact_lines)
         else:
-            msg = "My long-term memory is currently clear, Sir. Tell me anything you'd like me to remember."
+            msg = f"Nothing custom saved yet, {user_name}. Tell me anything you want me to remember!"
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "memory_manager", res)
 
@@ -396,7 +412,7 @@ def try_handle_local_command(
         item_query = what_my_match.group(1).strip()
         results = GLOBAL_MEMORY.recall(item_query)
         if results:
-            msg = f"According to my memory records, Sir: {results[0]}."
+            msg = f"You told me earlier: {results[0]}."
             res = ToolExecutionResult(status="done", message=msg, data={"results": results})
             return (msg, "memory_manager", res)
 
@@ -406,7 +422,7 @@ def try_handle_local_command(
         key = rem_kv_match.group(1).strip()
         val = rem_kv_match.group(2).strip()
         GLOBAL_MEMORY.remember(key, val)
-        msg = f"Understood, Sir. I will remember that your {key} is {val}."
+        msg = f"Got it, {user_name}—I'll remember your {key} is {val}."
         res = ToolExecutionResult(status="done", message=msg, data={"key": key, "value": val})
         return (msg, "memory_manager", res)
 
@@ -416,7 +432,7 @@ def try_handle_local_command(
         fact = rem_fact_match.group(1).strip()
         if fact and not any(w in fact for w in ("what", "where", "who", "why")):
             GLOBAL_MEMORY.add_fact(fact)
-            msg = f"I have committed that to long-term memory, Sir: '{fact}'."
+            msg = f"Locked into memory, {user_name}: '{fact}'."
             res = ToolExecutionResult(status="done", message=msg, data={"fact": fact})
             return (msg, "memory_manager", res)
 
@@ -428,21 +444,21 @@ def try_handle_local_command(
         if v_target in GLOBAL_VOICE.ALT_VOICES:
             resolved_voice = GLOBAL_VOICE.ALT_VOICES[v_target]
             GLOBAL_VOICE.set_voice(resolved_voice)
-            msg = f"Vocal profile adjusted to {v_target.replace('_', ' ').title()}, Sir."
+            msg = f"Switched voice over to {v_target.replace('_', ' ').title()}, {user_name}. How does this sound?"
             res = ToolExecutionResult(status="done", message=msg, data={"voice": resolved_voice, "alias": v_target})
             return (msg, "voice_control", res)
         else:
             for k, v in GLOBAL_VOICE.ALT_VOICES.items():
                 if v_target in k:
                     GLOBAL_VOICE.set_voice(v)
-                    msg = f"Vocal profile adjusted to {k.replace('_', ' ').title()}, Sir."
+                    msg = f"Switched voice over to {k.replace('_', ' ').title()}, {user_name}. How does this sound?"
                     res = ToolExecutionResult(status="done", message=msg, data={"voice": v, "alias": k})
                     return (msg, "voice_control", res)
 
     if any(p in clean for p in ("list voices", "available voices", "show voices")):
         from core.voice_engine import GLOBAL_VOICE
         v_list = [f"• {label}" for label, _ in GLOBAL_VOICE.get_available_voices()]
-        msg = "Available neural vocal models, Sir:\n" + "\n".join(v_list) + "\nYou can say 'change voice to Sonia' or 'change voice to American' at any time."
+        msg = f"Here are my voice options, {user_name}:\n" + "\n".join(v_list) + "\nJust say 'change voice to Christopher' or 'switch voice to Ryan' anytime."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "voice_control", res)
 
@@ -451,9 +467,9 @@ def try_handle_local_command(
         from create_shortcut import create_desktop_shortcut
         ok, msg = create_desktop_shortcut()
         if ok:
-            reply = "Desktop shortcut created successfully, Sir. You can now launch JARVIS with a single click from your desktop."
+            reply = f"All set, {user_name}—your JARVIS desktop shortcut is right there on your Desktop now."
         else:
-            reply = f"Could not create desktop shortcut: {msg}"
+            reply = f"Ran into a snag making the desktop shortcut: {msg}"
         res = ToolExecutionResult(status="done" if ok else "failed", message=reply)
         return (reply, "desktop_shortcut", res)
 

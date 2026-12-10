@@ -49,6 +49,7 @@ class MainWindow(QMainWindow):
     sig_subtitle = pyqtSignal(str)
     sig_chat_message = pyqtSignal(str, str)
     sig_tool_card = pyqtSignal(str, dict, object)
+    sig_alert = pyqtSignal(str, str, str, str)
     sig_confirm_request = pyqtSignal(str, str)
 
     def __init__(self):
@@ -199,7 +200,7 @@ class MainWindow(QMainWindow):
 
         f_layout.addStretch()
 
-        self.lbl_footer_status = QLabel("SYSTEM: ACTIVE // 31 AUTONOMOUS TOOLS LOADED")
+        self.lbl_footer_status = QLabel("SYSTEM: ACTIVE // 32 AUTONOMOUS TOOLS LOADED")
         self.lbl_footer_status.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self.lbl_footer_status.setStyleSheet("color: #00f3ff;")
         f_layout.addWidget(self.lbl_footer_status)
@@ -219,7 +220,9 @@ class MainWindow(QMainWindow):
         self.sig_status.connect(self.floating_bot.set_state)
         self.sig_subtitle.connect(self.view_hud.set_subtitle)
         self.sig_chat_message.connect(self.view_chat.append_message)
+        self.sig_chat_message.connect(self._on_qt_chat_message)
         self.sig_tool_card.connect(self.view_chat.append_tool_card)
+        self.sig_alert.connect(self._on_qt_alert)
         self.sig_confirm_request.connect(self._show_confirm_dialog)
 
         # Core Engine Callbacks
@@ -229,6 +232,7 @@ class MainWindow(QMainWindow):
         GLOBAL_ENGINE.add_message_callback(self.sig_chat_message.emit)
         GLOBAL_ENGINE.add_message_callback(self._relay_subtitle)
         GLOBAL_ENGINE.add_tool_callback(self.sig_tool_card.emit)
+        GLOBAL_ENGINE.add_alert_callback(self.sig_alert.emit)
 
         # Floating Bot Integration
         self.floating_bot.restore_main_window_requested.connect(self._restore_from_bot)
@@ -325,6 +329,19 @@ class MainWindow(QMainWindow):
         if len(preview) > 160:
             preview = preview[:157] + "..."
         self.sig_subtitle.emit(prefix + preview)
+
+    @pyqtSlot(str, str)
+    def _on_qt_chat_message(self, sender: str, text: str) -> None:
+        if self.floating_bot.isVisible() and (self.isMinimized() or not self.isActiveWindow()):
+            self.floating_bot.show_speech_bubble(sender, text)
+
+    @pyqtSlot(str, str, str, str)
+    def _on_qt_alert(self, category: str, title: str, message: str, severity: str) -> None:
+        if self.isMinimized() and not self.floating_bot.isVisible():
+            self.floating_bot.show()
+        if self.floating_bot.isVisible():
+            self.floating_bot.show_toast(category, title, message, severity)
+        self.view_hud.set_subtitle(f"[{category.upper()}] {title}: {message}")
 
     def _handle_text_command(self, text: str) -> None:
         GLOBAL_ENGINE.process_command(text, source="terminal")

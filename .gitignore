@@ -26,11 +26,12 @@ share/python-wheels/
 *.egg
 MANIFEST
 
-# User secret configs (keep example files committed)
+# User secret configs & runtime state caches (keep example files committed)
 config/api_keys.json
 config/config.json
 config/temp/
 config/*.tmp
+memory/routines.json
 .env
 .env.*
 

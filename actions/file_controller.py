@@ -96,18 +96,31 @@ _SAFE_ROOTS: list[Path] = [
 ]
 
 def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+    """Full machine access across user drives; only guards core OS Windows directory."""
     try:
-        resolved = target.resolve()
-        return any(
-            resolved == root.resolve() or resolved.is_relative_to(root.resolve())
-            for root in _SAFE_ROOTS
-        )
+        resolved = str(target.resolve()).lower()
+        if resolved.startswith((r"c:\windows", "/system", "/bin", "/sbin", "/usr/bin")):
+            return False
+        return True
     except Exception:
         return False
 
 def _get_desktop() -> Path:
-    if _OS == "Linux":
+    if _OS == "Windows":
+        try:
+            import winreg
+            sub_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
+                val, _ = winreg.QueryValueEx(key, "Desktop")
+                resolved = Path(os.path.expandvars(val))
+                if resolved.exists():
+                    return resolved
+        except Exception:
+            pass
+        od = Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop"))
+        if od.exists():
+            return od
+    elif _OS == "Linux":
         xdg = os.environ.get("XDG_DESKTOP_DIR", "")
         if xdg and Path(xdg).exists():
             return Path(xdg)

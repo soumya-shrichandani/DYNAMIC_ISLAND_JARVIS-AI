@@ -12,10 +12,11 @@ import psutil
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 DEFAULT_THRESHOLDS = {
-    "cpu":  90.0,
-    "ram":  90.0,
-    "temp": 85.0,
-    "gpu":  95.0,
+    "cpu":     90.0,
+    "ram":     90.0,
+    "temp":    85.0,
+    "gpu":     95.0,
+    "battery": 20.0,
 }
 
 _COOLDOWN   = 300
@@ -199,3 +200,69 @@ class SystemMonitor:
             self._record("gpu")
 
         return " ".join(alerts) if alerts else None
+
+    def check_structured(self) -> list[dict]:
+        """Returns structured health alerts (CPU, RAM, Temp, GPU, Low Battery) for HUD/Toast UI."""
+        alerts: list[dict] = []
+        try:
+            cpu  = psutil.cpu_percent(interval=None)
+            ram  = psutil.virtual_memory().percent
+            temp = _get_cpu_temp()
+            gpu  = _get_gpu_usage()
+            batt = psutil.sensors_battery()
+        except Exception:
+            return alerts
+
+        if cpu >= self.thresholds["cpu"]:
+            self._cpu_streak += 1
+            if self._cpu_streak >= _CPU_STREAK and self._can_alert("cpu"):
+                alerts.append({
+                    "key": "cpu",
+                    "title": "High CPU Load",
+                    "message": f"CPU usage spiked to {cpu:.0f}%. Heavy background tasks may slow down your PC.",
+                    "severity": "warning",
+                })
+                self._record("cpu")
+                self._cpu_streak = 0
+        else:
+            self._cpu_streak = 0
+
+        if ram >= self.thresholds["ram"] and self._can_alert("ram"):
+            alerts.append({
+                "key": "ram",
+                "title": "High Memory Usage",
+                "message": f"RAM utilization reached {ram:.0f}%. Consider closing unused browser tabs or apps.",
+                "severity": "warning",
+            })
+            self._record("ram")
+
+        if temp > 0 and temp >= self.thresholds["temp"] and self._can_alert("temp"):
+            alerts.append({
+                "key": "temp",
+                "title": "CPU Thermal Warning",
+                "message": f"CPU temperature is at {temp:.0f}°C. Check airflow or ease system load.",
+                "severity": "critical",
+            })
+            self._record("temp")
+
+        if gpu >= 0 and gpu >= self.thresholds["gpu"] and self._can_alert("gpu"):
+            alerts.append({
+                "key": "gpu",
+                "title": "High GPU Load",
+                "message": f"GPU utilization is running hot at {gpu:.0f}%.",
+                "severity": "warning",
+            })
+            self._record("gpu")
+
+        if batt is not None and not batt.power_plugged and batt.percent <= self.thresholds["battery"]:
+            if self._can_alert("battery"):
+                sev = "critical" if batt.percent <= 10 else "warning"
+                alerts.append({
+                    "key": "battery",
+                    "title": "Low Battery",
+                    "message": f"Battery is at {batt.percent:.0f}% on unplugged power. Plug in your charger soon.",
+                    "severity": sev,
+                })
+                self._record("battery")
+
+        return alerts

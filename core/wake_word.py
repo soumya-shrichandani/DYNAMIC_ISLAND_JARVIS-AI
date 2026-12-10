@@ -19,40 +19,39 @@ class WakeWordEngine:
     """Controls awake/sleep state machine, responding to 'Hey Jarvis' or vocal triggers."""
 
     WAKE_TRIGGERS = [
-        r"\bhey\s+jarvis\b",
-        r"\bok\s+jarvis\b",
-        r"\bhi\s+jarvis\b",
-        r"\bhello\s+jarvis\b",
-        r"\bjarvis\b",
-        r"\bjervis\b",
-        r"\bjarvish\b",
+        r"\b(?:hey|ok|okay|hi|hello|yo|a)\s+jarv[aeiu]s[h]?\b",
+        r"\b(?:hey|ok|okay|hi|hello)\s+j[ae]rv[aeiu]s\b",
+        r"\b(?:hey|ok|okay)\s+(?:service|travis|jarvice|javis|jervis)\b",
+        r"\bjarv[aeiu]s[h]?\b",
+        r"\bjarvice\b",
+        r"\bjavis\b",
         r"\bwake\s+up\b",
     ]
 
     SLEEP_TRIGGERS = [
         r"\bgo\s+to\s+sleep\b",
-        r"\bstandby\b",
+        r"\benter\s+standby\b",
         r"\bsleep\s+mode\b",
-        r"\bgoodnight\b"
+        r"\bgoodnight\s+jarvis\b"
     ]
 
-    def __init__(self, timeout_seconds: float = 300.0):
+    def __init__(self, timeout_seconds: float = 0.0):
         try:
             from config import load_config
             v_cfg = load_config().get("voice", {})
-            timeout_seconds = float(v_cfg.get("wake_timeout_seconds", timeout_seconds))
             self._wake_word_enabled = bool(v_cfg.get("wake_word_enabled", True))
         except Exception:
             self._wake_word_enabled = True
 
-        self.timeout_seconds = max(60.0, timeout_seconds)
-        self._is_awake = True  # Defaults to awake on launch
+        # Stay always-awake by default so JARVIS never goes deaf after idle periods.
+        # Only enters standby when explicitly commanded ('go to sleep' / 'sleep mode').
+        self.timeout_seconds = float(timeout_seconds)
+        self._is_awake = True
         self._last_interaction_time = time.time()
         self._state_callbacks: List[Callable[[bool], None]] = []
         self._lock = threading.Lock()
         self._timer_thread: Optional[threading.Thread] = None
         self._running = True
-        self._init_timer()
 
     def add_state_callback(self, cb: Callable[[bool], None]) -> None:
         """Register listener for awake (True) / sleep (False) state changes."""
