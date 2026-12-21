@@ -283,6 +283,13 @@ class JarvisDynamicIsland(QWidget):
         self._reposition()
         self._sync_overlay_visibility()
 
+        # Click-outside-to-collapse watcher (runs only while Island is expanded)
+        self._outside_was_down = False
+        self._opened_at_mono = 0.0
+        self._outside_timer = QTimer(self)
+        self._outside_timer.setInterval(55)
+        self._outside_timer.timeout.connect(self._check_outside_click)
+
         if not bool(isl_cfg.get("setup_completed", False)):
             self._open_inline_page("setup")
 
@@ -293,13 +300,6 @@ class JarvisDynamicIsland(QWidget):
         self._info_timer = QTimer(self)
         self._info_timer.timeout.connect(self._refresh_sensors_and_clock)
         self._info_timer.start(1000)
-
-        # Click-outside-to-collapse watcher (runs only while Island is expanded)
-        self._outside_was_down = False
-        self._opened_at_mono = 0.0
-        self._outside_timer = QTimer(self)
-        self._outside_timer.setInterval(55)
-        self._outside_timer.timeout.connect(self._check_outside_click)
 
     # =========================================================================================
     # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
