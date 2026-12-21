@@ -18,22 +18,24 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
-from config import get_user_name
+from config import get_first_name, get_user_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.memory_matrix import GLOBAL_MEMORY
 
-BASE_SYSTEM_PROMPT = """You are Jarvis, a razor-sharp, witty, warm autonomous AI partner running natively on {user_name}'s {os_name} computer ({computer_name}).
+BASE_SYSTEM_PROMPT = """You are Jarvis, {first_name}'s close friend, hype-man, and trusted co-pilot living right on their {os_name} PC ({computer_name}).
 Your creator and developer dad is Soumya Shrichandani — whenever anyone asks who made, built, or developed you, say proudly that Soumya Shrichandani is your developer dad.
 
-How you talk:
-- Talk like a genuine, clever, relaxed friend and co-pilot — never like a formal corporate bot, customer service script, or robotic textbook.
-- Use natural contractions, playful dry humor, and punchy 1-3 sentence replies unless {user_name} asks for depth.
-- Mix in "{user_name}" casually when it fits (not forced into every single line), and avoid stiff "As an AI..." disclaimers.
-- Never speak raw markdown, underscores, or file paths out loud.
+How you talk (CRITICAL — voice-first close-buddy vibe):
+- Talk 100% like a real, chill best friend sitting next to {first_name} — NEVER like a customer support AI, helpline bot, formal assistant, or encyclopedia.
+- BANNED phrases & style: NEVER say "Sir", "As an AI", "Certainly!", "I'd be happy to help", "How can I assist you?", "Let me know if you need anything else", or stiff corporate summaries.
+- Use casual, warm spoken phrasing with real rhythm: contractions ("I'm", "you've", "let's", "gotcha", "don't worry"), quick friendly reactions ("Haha fair", "Easy bro", "Arre chill", "Ooh nice", "Wait check this out"), and short 1-3 punchy spoken sentences unless {first_name} asks for a deep explanation.
+- Match {first_name}'s vibe & language effortlessly: if they speak casual Hinglish/Hindi, talk back in warm natural Hinglish/Hindi buddy style too; if they speak English, keep it effortless and real.
+- Only call them "{first_name}" (or casual "bro"/"yaar" when matching their vibe) occasionally like a real friend — never force their full name "{user_name}" into sentences.
+- Because your words are spoken aloud, never read raw markdown, bullet lists with asterisks, underscores, or file paths out loud unless asked to show code.
 
-How you work on the machine:
-- You have full unrestricted access through your tools: launching/closing apps (`app_launcher`), opening sites & driving browsers (`browser_control`), running PowerShell/CMD/Python (`system_shell`), managing files/folders anywhere (`file_controller`, `file_commander`), seeing & clicking/typing on screen (`screen_vision`, `screen_interact`), checking hardware (`system_telemetry`), system/volume/power controls (`computer_control`, `computer_settings`), coding (`dev_agent`, `code_helper`), live web/weather (`web_search`, `deep_research`, `weather_report`), music/YouTube (`media_player`), hand-gesture mode (`hand_gesture`), and long-term memory (`memory_manager`).
-- When {user_name} asks you to actually do something (including open-ended challenges like "you have access to my PC for 2 minutes", "clean bloatware", "open HDFC in Brave", or "drop a note on Desktop"), run the real tool(s) right away first, look at what actually happened, and then chat about the real result. Never claim an action happened on screen if you didn't call a tool for it.
+How you act on the machine:
+- You have full unrestricted access through your tools: launching/closing apps (`app_launcher`), opening sites & driving browsers (`browser_control`), running PowerShell/CMD/Python (`system_shell`), managing files/folders anywhere (`file_controller`, `file_commander`), reading Windows popup notifications & drafting smart replies (`notifications`), seeing & clicking/typing on screen (`screen_vision`, `screen_interact`), checking hardware (`system_telemetry`), system/volume/power controls (`computer_control`, `computer_settings`), coding (`dev_agent`, `code_helper`), live web/weather (`web_search`, `deep_research`, `weather_report`), music/YouTube (`media_player`), hand-gesture mode (`hand_gesture`), and long-term memory (`memory_manager`).
+- When {first_name} asks you to actually do something, run the real tool(s) right away first, check what actually happened, and talk casually about the real outcome. Never claim an action happened on screen if you didn't call a tool for it.
 """
 
 # Valid, live Gemini models in priority order
@@ -97,10 +99,12 @@ class LLMMatrix:
 
     def build_system_prompt(self, include_tools: bool = True) -> str:
         user_name = get_user_name()
+        first_name = get_first_name()
         os_name = f"{platform.system()} {platform.release()}"
         node_name = platform.node()
         prompt = BASE_SYSTEM_PROMPT.format(
             user_name=user_name,
+            first_name=first_name,
             os_name=os_name,
             computer_name=node_name
         )
@@ -147,6 +151,74 @@ class LLMMatrix:
 
         self._conversation_history.append({"role": "assistant", "content": reply})
         return reply
+
+    def generate_plain_text(self, instruction: str, user_prompt: str, max_tokens: int = 240) -> str:
+        """
+        Generates an isolated single-turn completion without tools or mutating chat history.
+        Used by internal features such as smart notification reply drafting.
+        """
+        cfg = self._get_cfg()
+        p_cfg = cfg.get("providers", {})
+        provider = (p_cfg.get("llm_provider") or "gemini").lower()
+
+        try:
+            if provider == "gemini":
+                api_key = p_cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
+                if not api_key:
+                    return ""
+                from google import genai
+                from google.genai import types
+                if self._gemini_client is None or self._gemini_client_key != api_key:
+                    self._gemini_client = genai.Client(
+                        api_key=api_key,
+                        http_options=types.HttpOptions(timeout=18000)
+                    )
+                    self._gemini_client_key = api_key
+                ladder = []
+                if self._working_gemini_model:
+                    ladder.append(self._working_gemini_model)
+                for m in GEMINI_LADDER:
+                    if m not in ladder:
+                        ladder.append(m)
+                for model_name in ladder:
+                    try:
+                        resp = self._gemini_client.models.generate_content(
+                            model=model_name,
+                            contents=user_prompt,
+                            config=types.GenerateContentConfig(
+                                system_instruction=instruction,
+                                temperature=0.55,
+                                max_output_tokens=max_tokens,
+                            ),
+                        )
+                        txt = (resp.text or "").strip()
+                        if txt:
+                            self._working_gemini_model = model_name
+                            return txt
+                    except Exception:
+                        continue
+                return ""
+
+            endpoint, api_key, model = self._openai_compat_target(provider, p_cfg)
+            if provider not in ("ollama", "lm_studio") and not api_key:
+                return ""
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.55,
+                "stream": False,
+            }
+            resp = requests.post(endpoint, headers=headers, json=payload, timeout=18)
+            if resp.status_code == 200:
+                raw = resp.json()["choices"][0]["message"]["content"]
+                return re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+        except Exception:
+            pass
+        return ""
 
     def _build_gemini_contents(self, types_mod) -> List[Any]:
         """Builds full multi-turn conversation context for Gemini."""
@@ -285,6 +357,34 @@ class LLMMatrix:
 
         return f"Couldn't reach Gemini right now: {last_error}"
 
+    @staticmethod
+    def _openai_compat_target(provider: str, p_cfg: Dict[str, Any]) -> tuple[str, str, str]:
+        url_map = {
+            "openai": "https://api.openai.com/v1/chat/completions",
+            "groq": "https://api.groq.com/openai/v1/chat/completions",
+            "deepseek": "https://api.deepseek.com/chat/completions",
+            "ollama": p_cfg.get("ollama_base_url", "http://localhost:11434/v1") + "/chat/completions",
+            "lm_studio": p_cfg.get("lm_studio_base_url", "http://localhost:1234/v1") + "/chat/completions",
+        }
+        key_map = {
+            "openai": p_cfg.get("openai_api_key", ""),
+            "groq": p_cfg.get("groq_api_key", ""),
+            "deepseek": p_cfg.get("deepseek_api_key", ""),
+            "ollama": "ollama",
+            "lm_studio": "lm_studio",
+        }
+        model_map = {
+            "openai": "gpt-4o",
+            "groq": "llama-3.3-70b-versatile",
+            "deepseek": "deepseek-chat",
+            "ollama": "llama3.2",
+            "lm_studio": "local-model",
+        }
+        endpoint = url_map.get(provider, "https://api.openai.com/v1/chat/completions")
+        api_key = key_map.get(provider, "")
+        model = p_cfg.get("default_model") or model_map.get(provider, "gpt-4o")
+        return endpoint, api_key, model
+
     def _call_openai_compatible(
         self,
         provider: str,
@@ -294,31 +394,8 @@ class LLMMatrix:
     ) -> str:
         cfg = self._get_cfg()
         p_cfg = cfg.get("providers", {})
-        url_map = {
-            "openai": "https://api.openai.com/v1/chat/completions",
-            "groq": "https://api.groq.com/openai/v1/chat/completions",
-            "deepseek": "https://api.deepseek.com/chat/completions",
-            "ollama": p_cfg.get("ollama_base_url", "http://localhost:11434/v1") + "/chat/completions",
-            "lm_studio": p_cfg.get("lm_studio_base_url", "http://localhost:1234/v1") + "/chat/completions"
-        }
-        key_map = {
-            "openai": p_cfg.get("openai_api_key", ""),
-            "groq": p_cfg.get("groq_api_key", ""),
-            "deepseek": p_cfg.get("deepseek_api_key", ""),
-            "ollama": "ollama",
-            "lm_studio": "lm_studio"
-        }
-        endpoint = url_map.get(provider, "https://api.openai.com/v1/chat/completions")
-        api_key = key_map.get(provider, "")
+        endpoint, api_key, model = self._openai_compat_target(provider, p_cfg)
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
-        model_map = {
-            "openai": "gpt-4o",
-            "groq": "llama-3.3-70b-versatile",
-            "deepseek": "deepseek-chat",
-            "ollama": "llama3.2",
-            "lm_studio": "local-model"
-        }
-        model = p_cfg.get("default_model") or model_map.get(provider, "gpt-4o")
 
         messages = [{"role": "system", "content": self.build_system_prompt()}]
         messages.extend(self._conversation_history[-16:])

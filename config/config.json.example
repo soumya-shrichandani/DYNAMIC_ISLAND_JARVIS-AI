@@ -28,9 +28,9 @@
         "tts_provider": "edgetts",
         "elevenlabs_api_key": "",
         "elevenlabs_voice_id": "21m00Tcm4TlvDq8ikWAM",
-        "edge_voice": "en-US-ChristopherNeural",
-        "edge_rate": "+0%",
-        "edge_pitch": "+0Hz",
+        "edge_voice": "en-US-AndrewNeural",
+        "edge_rate": "+2%",
+        "edge_pitch": "-1Hz",
         "rate": 165,
         "volume": 1.0,
         "audio_input_device": "",
@@ -57,5 +57,28 @@
         "port": 8080,
         "auth_token": "jarvis-auth-token",
         "require_pairing": true
+    },
+    "notifications": {
+        "enabled": true,
+        "announce_on_startup": true,
+        "live_toast_alerts": true,
+        "live_voice_alerts": false,
+        "privacy_hide_otp": true,
+        "confirm_before_reply": true,
+        "ignored_apps": ["Windows System", "NVIDIA", "Realtek", "Settings"],
+        "allowed_apps": [],
+        "poll_interval_seconds": 6.0
+    },
+    "island": {
+        "setup_completed": false,
+        "opacity": 0.94,
+        "size_preset": "normal",
+        "border_glow": true,
+        "show_clock": true,
+        "show_waveform": true,
+        "detect_volume": true,
+        "detect_battery": true,
+        "detect_clipboard": true,
+        "top_margin": 10
     }
 }

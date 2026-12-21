@@ -14,11 +14,11 @@ from typing import Callable, Optional
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget
+    QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget
 )
 
-from config import get_user_name, load_config, save_config, set_value
+from config import get_first_name, get_user_name, load_config, save_config, set_value, update_section
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
 from core.voice_engine import GLOBAL_VOICE
 from gui.theme_engine import THEMES, get_current_theme, set_active_theme
@@ -32,7 +32,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("JARVIS - Settings & Provider Matrix")
-        self.setMinimumSize(680, 520)
+        self.setMinimumSize(700, 560)
         self._cfg = load_config()
         self._init_ui()
 
@@ -156,6 +156,44 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(t_frame)
 
+        # 4. Windows Popup Notifications & Smart Replies
+        n_frame = QFrame()
+        n_frame.setProperty("class", "glassCard")
+        n_lay = QVBoxLayout(n_frame)
+        n_lay.setContentsMargins(14, 12, 14, 12)
+        n_lay.setSpacing(8)
+
+        n_title = QLabel("4. Windows Popup Notifications & Smart Replies")
+        n_title.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        n_lay.addWidget(n_title)
+
+        n_cfg = self._cfg.get("notifications", {})
+        self.chk_notif_enabled = QCheckBox("Read Windows Action Center popup notifications across apps")
+        self.chk_notif_enabled.setChecked(bool(n_cfg.get("enabled", True)))
+        n_lay.addWidget(self.chk_notif_enabled)
+
+        self.chk_startup_brief = QCheckBox("Tell me who sent what automatically when JARVIS starts")
+        self.chk_startup_brief.setChecked(bool(n_cfg.get("announce_on_startup", True)))
+        n_lay.addWidget(self.chk_startup_brief)
+
+        self.chk_live_toast = QCheckBox("Show live incoming popup alerts on Floating Orb & HUD")
+        self.chk_live_toast.setChecked(bool(n_cfg.get("live_toast_alerts", True)))
+        n_lay.addWidget(self.chk_live_toast)
+
+        self.chk_live_voice = QCheckBox("Announce new incoming popup messages aloud while awake")
+        self.chk_live_voice.setChecked(bool(n_cfg.get("live_voice_alerts", False)))
+        n_lay.addWidget(self.chk_live_voice)
+
+        self.chk_hide_otp = QCheckBox("Privacy Shield: hide OTPs / verification codes aloud unless asked")
+        self.chk_hide_otp.setChecked(bool(n_cfg.get("privacy_hide_otp", True)))
+        n_lay.addWidget(self.chk_hide_otp)
+
+        self.chk_confirm_reply = QCheckBox("Ask before sending any smart reply (Recommended)")
+        self.chk_confirm_reply.setChecked(bool(n_cfg.get("confirm_before_reply", True)))
+        n_lay.addWidget(self.chk_confirm_reply)
+
+        layout.addWidget(n_frame)
+
         scroll.setWidget(content)
         main_layout.addWidget(scroll, stretch=1)
 
@@ -199,11 +237,12 @@ class SettingsDialog(QDialog):
     def _test_voice(self) -> None:
         provider = self.combo_tts.currentText()
         selected_voice = self.combo_voice.currentData()
-        name = self.txt_user_name.text().strip() or get_user_name()
+        raw_name = self.txt_user_name.text().strip() or get_first_name()
+        first = raw_name.split()[0]
         GLOBAL_VOICE.set_provider(provider)
         if selected_voice:
             GLOBAL_VOICE.set_voice(selected_voice)
-        GLOBAL_VOICE.speak(f"Hey {name}, acoustic voice synthesis is verified and ready.", priority=True)
+        GLOBAL_VOICE.speak(f"Hey {first}! All set here — tell me if this voice sounds chill and natural to you.", priority=True)
 
     def _save_settings(self) -> None:
         cfg = load_config()
@@ -233,5 +272,16 @@ class SettingsDialog(QDialog):
         set_active_theme(theme_key)
 
         save_config(cfg)
+        update_section(
+            "notifications",
+            {
+                "enabled": self.chk_notif_enabled.isChecked(),
+                "announce_on_startup": self.chk_startup_brief.isChecked(),
+                "live_toast_alerts": self.chk_live_toast.isChecked(),
+                "live_voice_alerts": self.chk_live_voice.isChecked(),
+                "privacy_hide_otp": self.chk_hide_otp.isChecked(),
+                "confirm_before_reply": self.chk_confirm_reply.isChecked(),
+            },
+        )
         self.theme_changed.emit(theme_key)
         self.accept()

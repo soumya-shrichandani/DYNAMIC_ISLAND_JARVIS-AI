@@ -48,8 +48,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "voice": {
         "tts_provider": "edgetts",
-        "edge_voice": "en-US-ChristopherNeural",
-        "rate": 185,
+        "edge_voice": "en-US-AndrewNeural",
+        "edge_rate": "+2%",
+        "edge_pitch": "-1Hz",
+        "rate": 165,
         "volume": 1.0,
         "audio_input_device": "",
         "audio_output_device": "",
@@ -75,6 +77,29 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "port": 8080,
         "auth_token": "jarvis-token",
         "require_pairing": False
+    },
+    "notifications": {
+        "enabled": True,
+        "announce_on_startup": True,
+        "live_toast_alerts": True,
+        "live_voice_alerts": False,
+        "privacy_hide_otp": True,
+        "confirm_before_reply": True,
+        "ignored_apps": ["Windows System", "NVIDIA", "Realtek", "Settings"],
+        "allowed_apps": [],
+        "poll_interval_seconds": 6.0
+    },
+    "island": {
+        "setup_completed": False,
+        "opacity": 0.94,
+        "size_preset": "normal",
+        "border_glow": True,
+        "show_clock": True,
+        "show_waveform": True,
+        "detect_volume": True,
+        "detect_battery": True,
+        "detect_clipboard": True,
+        "top_margin": 10
     }
 }
 
@@ -103,6 +128,13 @@ def get_user_name() -> str:
     if not name:
         return "friend"
     return name.title() if name.islower() else name
+
+
+def get_first_name() -> str:
+    """Returns a casual first name for warm conversational replies."""
+    full = get_user_name()
+    first = full.split()[0] if full else "friend"
+    return first
 
 
 def get_desktop_dir() -> Path:
@@ -150,6 +182,15 @@ def set_value(section: str, key: str, value: Any) -> None:
     if section not in cfg or not isinstance(cfg[section], dict):
         cfg[section] = {}
     cfg[section][key] = value
+    save_config(cfg)
+
+
+def update_section(section: str, updates: Dict[str, Any]) -> None:
+    """Merges updates into a top-level configuration section cleanly."""
+    cfg = load_config()
+    if section not in cfg or not isinstance(cfg[section], dict):
+        cfg[section] = {}
+    cfg[section].update(updates)
     save_config(cfg)
 
 

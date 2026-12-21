@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from config import get_user_name
+from config import get_first_name, get_user_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
 from core.llm_matrix import GLOBAL_LLM
@@ -108,6 +108,7 @@ class JarvisEngine:
             self.log("Voice microphone listener could not start; text terminal remains active.", "WARN")
         threading.Thread(target=GLOBAL_LLM.warm_up, daemon=True).start()
         threading.Thread(target=self._health_and_proactive_loop, daemon=True).start()
+        threading.Thread(target=self._startup_notification_briefing, daemon=True).start()
         self._attach_routines()
 
         self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY")
@@ -146,7 +147,7 @@ class JarvisEngine:
             return
 
         if not command:
-            self.speak(f"Yes {get_user_name()}, I'm listening.")
+            self.speak(f"Yeah {get_first_name()}, I'm right here — what's up?")
             return
 
         self.process_command(command, source="voice")
@@ -228,15 +229,47 @@ class JarvisEngine:
         except Exception as exc:
             err = f"Cognitive processing error: {exc}"
             self.log(err, "ERROR")
-            self.speak(f"Sorry {get_user_name()}, something went wrong with that request.")
+            self.speak(f"Ah {get_first_name()}, hit a quick snag with that one.")
         finally:
             self.set_status("LISTENING")
 
     def speak(self, text: str, priority: bool = False) -> None:
         GLOBAL_VOICE.speak(text, priority=priority)
 
+    def _startup_notification_briefing(self) -> None:
+        """Reads all unread app/email notifications shortly after startup and delivers an executive summary."""
+        time.sleep(1.2)
+        if not self._is_running:
+            return
+        try:
+            from config import load_config
+            from actions.notifications import build_startup_briefing
+
+            n_cfg = load_config().get("notifications", {})
+            if not n_cfg.get("enabled", True):
+                return
+
+            self.log("Checking Windows popup notifications...", "INFO")
+            briefing = build_startup_briefing()
+            if not briefing:
+                return
+
+            spoken, toast_title, toast_body, count = briefing
+            self.emit_alert("proactive", toast_title, toast_body, "info")
+            for cb in self._message_callbacks:
+                try:
+                    cb("assistant", spoken)
+                except Exception:
+                    pass
+            GLOBAL_LLM.record_turn("[Startup Notification Sync]", spoken)
+
+            if n_cfg.get("announce_on_startup", True) and not GLOBAL_AUDIO_MANAGER.is_muted:
+                self.speak(spoken)
+        except Exception as exc:
+            self.log(f"Startup notification check notice: {exc}", "WARN")
+
     def _health_and_proactive_loop(self) -> None:
-        """Background monitor polling SystemMonitor thresholds (CPU/RAM/Temp/GPU/Battery)."""
+        """Background monitor polling SystemMonitor thresholds and newly arrived app notifications."""
         try:
             from actions.system_monitor import SystemMonitor
             monitor = SystemMonitor()
@@ -267,6 +300,36 @@ class JarvisEngine:
                         self.speak(f"{get_user_name()}, {item.get('message', '')}")
             except Exception as exc:
                 self.log(f"Health monitor check error: {exc}", "WARN")
+
+            # Live Windows notification watcher (lightweight read-only DB diff)
+            try:
+                from config import load_config
+                from actions.notifications import poll_new_incoming_notifications
+
+                n_cfg = load_config().get("notifications", {})
+                if n_cfg.get("enabled", True):
+                    fresh_notifs = poll_new_incoming_notifications()
+                    for item in fresh_notifs[:3]:
+                        app_label = item.get("app_name", "App")
+                        sender = item.get("sender", "")
+                        body = (item.get("body") or "").strip()
+                        title = f"{app_label} • {sender}" if sender and sender.lower() != app_label.lower() else app_label
+                        if n_cfg.get("live_toast_alerts", True):
+                            self.emit_alert("proactive", title, body[:150], "info")
+                        if (
+                            n_cfg.get("live_voice_alerts", False)
+                            and GLOBAL_WAKE.is_awake
+                            and not GLOBAL_AUDIO_MANAGER.is_muted
+                            and not GLOBAL_VOICE._is_speaking
+                        ):
+                            speak_line = (
+                                f"New {app_label} notification from {sender}."
+                                if sender and sender.lower() != app_label.lower()
+                                else f"New {app_label} notification."
+                            )
+                            self.speak(speak_line)
+            except Exception as exc:
+                self.log(f"Notification watcher notice: {exc}", "WARN")
 
     def _attach_routines(self) -> None:
         """Wires core/routines and actions/proactive to emit reminder/check-in toasts & speech."""

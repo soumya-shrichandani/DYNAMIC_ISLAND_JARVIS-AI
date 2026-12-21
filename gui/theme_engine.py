@@ -103,6 +103,96 @@ THEMES: Dict[str, Dict[str, str]] = {
         "success": "#00ff66",
         "warning": "#ffb700",
         "danger": "#ff0055"
+    },
+    "apple_obsidian": {
+        "name": "Pure Obsidian Glass",
+        "primary": "#e2f1f8",
+        "primary_dim": "rgba(226, 241, 248, 0.14)",
+        "primary_glow": "rgba(226, 241, 248, 0.28)",
+        "secondary": "#6c7a89",
+        "bg_dark": "#030406",
+        "bg_glass": "rgba(6, 8, 12, 0.86)",
+        "bg_card": "rgba(18, 22, 28, 0.76)",
+        "border": "#3b4856",
+        "border_glow": "rgba(226, 241, 248, 0.35)",
+        "text_main": "#f5f9fc",
+        "text_dim": "#90a4ae",
+        "accent": "#e2f1f8",
+        "success": "#30d158",
+        "warning": "#ffd60a",
+        "danger": "#ff453a"
+    },
+    "frost_silver": {
+        "name": "Frost Titanium Silver",
+        "primary": "#b8d4ff",
+        "primary_dim": "rgba(184, 212, 255, 0.16)",
+        "primary_glow": "rgba(184, 212, 255, 0.34)",
+        "secondary": "#5c769e",
+        "bg_dark": "#0a1019",
+        "bg_glass": "rgba(18, 26, 38, 0.82)",
+        "bg_card": "rgba(28, 38, 54, 0.72)",
+        "border": "#6f8db8",
+        "border_glow": "rgba(184, 212, 255, 0.42)",
+        "text_main": "#eef4ff",
+        "text_dim": "#8da2c2",
+        "accent": "#b8d4ff",
+        "success": "#32d74b",
+        "warning": "#ffb700",
+        "danger": "#ff453a"
+    },
+    "ocean_cobalt": {
+        "name": "Deep Ocean Cobalt",
+        "primary": "#3b9eff",
+        "primary_dim": "rgba(59, 158, 255, 0.16)",
+        "primary_glow": "rgba(59, 158, 255, 0.35)",
+        "secondary": "#0059b3",
+        "bg_dark": "#020a18",
+        "bg_glass": "rgba(5, 18, 38, 0.84)",
+        "bg_card": "rgba(9, 28, 56, 0.72)",
+        "border": "#2277d4",
+        "border_glow": "rgba(59, 158, 255, 0.45)",
+        "text_main": "#e6f2ff",
+        "text_dim": "#6ea0d4",
+        "accent": "#3b9eff",
+        "success": "#00ff88",
+        "warning": "#ffb700",
+        "danger": "#ff3b5c"
+    },
+    "sunset_coral": {
+        "name": "Sunset Amber Coral",
+        "primary": "#ff7b54",
+        "primary_dim": "rgba(255, 123, 84, 0.16)",
+        "primary_glow": "rgba(255, 123, 84, 0.36)",
+        "secondary": "#cc4b29",
+        "bg_dark": "#140705",
+        "bg_glass": "rgba(28, 12, 9, 0.84)",
+        "bg_card": "rgba(44, 19, 14, 0.72)",
+        "border": "#d95b38",
+        "border_glow": "rgba(255, 123, 84, 0.45)",
+        "text_main": "#fff0eb",
+        "text_dim": "#c48a78",
+        "accent": "#ff7b54",
+        "success": "#00ff88",
+        "warning": "#ffd166",
+        "danger": "#ff2244"
+    },
+    "rose_nebula": {
+        "name": "Sakura Rose Nebula",
+        "primary": "#ff66c4",
+        "primary_dim": "rgba(255, 102, 196, 0.16)",
+        "primary_glow": "rgba(255, 102, 196, 0.36)",
+        "secondary": "#b52881",
+        "bg_dark": "#13040f",
+        "bg_glass": "rgba(26, 8, 21, 0.84)",
+        "bg_card": "rgba(42, 14, 34, 0.72)",
+        "border": "#cc3d97",
+        "border_glow": "rgba(255, 102, 196, 0.45)",
+        "text_main": "#ffeaf7",
+        "text_dim": "#be7ba5",
+        "accent": "#ff66c4",
+        "success": "#00ff88",
+        "warning": "#ffb700",
+        "danger": "#ff2e63"
     }
 }
 
@@ -271,5 +361,31 @@ def build_global_stylesheet() -> str:
 
     QTabBar::tab:hover {{
         color: {t['text_main']};
+    }}
+
+    QCheckBox {{
+        color: {t['text_main']};
+        spacing: 8px;
+    }}
+
+    QCheckBox::indicator {{
+        width: 15px;
+        height: 15px;
+        border: 1px solid {t['border']};
+        border-radius: 3px;
+        background-color: rgba(3, 10, 18, 0.85);
+    }}
+
+    QCheckBox::indicator:checked {{
+        background-color: {t['primary']};
+        border: 1px solid {t['primary']};
+    }}
+
+    QComboBox {{
+        background-color: rgba(3, 10, 18, 0.85);
+        color: {t['text_main']};
+        border: 1px solid {t['border']};
+        border-radius: 6px;
+        padding: 5px 10px;
     }}
     """

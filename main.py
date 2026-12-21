@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import QApplication
 from config import load_config
 from core.engine import GLOBAL_ENGINE
 from dashboard.server import get_local_ip, start_dashboard_server
-from gui.app_window import MainWindow
+from gui.dynamic_island import JarvisDynamicIsland
 
 # =========================================================================================
 # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
@@ -77,13 +77,14 @@ def main() -> None:
         start_dashboard_server(host="0.0.0.0", port=port)
         print(f"[Remote Dashboard] Live at http://localhost:{port} (LAN: http://{local_ip}:{port})")
 
-    # 2. Initialize Qt Application
+    # 2. Initialize Qt Application (Dynamic Island-only mode — no heavy main window)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
 
-    # 3. Build & Show Holographic MainWindow
-    window = MainWindow()
-    window.show()
+    # 3. Build & Show Floating Morphing Dynamic Island at top-center
+    island = JarvisDynamicIsland()
+    island.show()
 
     # 4. Spin up Central Engine
     threading.Thread(target=GLOBAL_ENGINE.start, daemon=True).start()

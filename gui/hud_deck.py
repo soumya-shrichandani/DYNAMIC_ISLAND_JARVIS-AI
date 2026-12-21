@@ -108,6 +108,7 @@ class HudDeck(QWidget):
         actions = [
             ("🎤 Listen Now", "listen"),
             ("🔇 Toggle Mute", "mute"),
+            ("🔔 Alerts", "notifications"),
             ("🖐️ Hand Gesture", "hand_gesture"),
             ("👁️ Scan Screen", "scan_screen"),
             ("📷 Optical Cam", "scan_camera"),

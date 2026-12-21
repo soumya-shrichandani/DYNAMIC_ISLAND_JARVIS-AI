@@ -32,6 +32,7 @@ config/config.json
 config/temp/
 config/*.tmp
 memory/routines.json
+memory/notifications_state.json
 .env
 .env.*
 

@@ -59,7 +59,7 @@ def normalize_text_for_speech(text: str) -> str:
     clean = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
 
     # 2. Remove markdown code blocks completely
-    clean = re.sub(r"```.*?```", " I have displayed the code on your screen, Sir. ", clean, flags=re.DOTALL)
+    clean = re.sub(r"```.*?```", " Dropped that code right on your screen for you. ", clean, flags=re.DOTALL)
     clean = re.sub(r"`([^`]+)`", r"\1", clean)
 
     # 3. Replace markdown formatting characters
@@ -71,7 +71,6 @@ def normalize_text_for_speech(text: str) -> str:
     clean = re.sub(r"\bJARVIS\b", "Jarvis", clean)
     clean = re.sub(r"\bUI\b", "interface", clean)
     clean = re.sub(r"\bHUD\b", "heads up display", clean)
-    clean = re.sub(r"\bRAM\b", "memory", clean)
     clean = re.sub(r"\bGB\b", "gigabytes", clean)
     clean = re.sub(r"\bMB\b", "megabytes", clean)
     clean = re.sub(r"\bKB\b", "kilobytes", clean)
@@ -81,10 +80,10 @@ def normalize_text_for_speech(text: str) -> str:
     clean = re.sub(r"\bMark\s+[IVXLCDM]+\b", "", clean, flags=re.IGNORECASE)
     clean = re.sub(r"\bMark\s+\d+\b", "", clean, flags=re.IGNORECASE)
 
-    # 5. Fix technical symbols and paths
+    # 5. Fix technical symbols and paths (preserve timestamps like 3:15 PM!)
     clean = re.sub(r"http[s]?://\S+", "web link", clean)
-    clean = re.sub(r"[A-Za-z]:\\[\w\\.\-]+", "the specified file path", clean)
-    clean = re.sub(r"_", " ", clean)  # Replace underscores so 'set_volume' is 'set volume'
+    clean = re.sub(r"[A-Za-z]:\\[\w\\.\-]+", "that file", clean)
+    clean = re.sub(r"_", " ", clean)
     clean = re.sub(r"%", " percent", clean)
     clean = re.sub(r"&", " and ", clean)
     clean = re.sub(r"@", " at ", clean)
@@ -93,7 +92,8 @@ def normalize_text_for_speech(text: str) -> str:
     clean = re.sub(r"\\", " ", clean)
     clean = re.sub(r"[<>{}\|=]", " ", clean)
     clean = re.sub(r"\s*;\s*", ", ", clean)
-    clean = re.sub(r"\s*:\s*", ", ", clean)
+    clean = re.sub(r"(?<!\d):(?:\s+|$)", ", ", clean)
+    clean = re.sub(r"\s*—\s*", ", ", clean)
 
     # 6. Smooth out excess spaces and trailing punctuation
     clean = re.sub(r"\s+", " ", clean).strip()
@@ -108,11 +108,15 @@ def normalize_text_for_speech(text: str) -> str:
 class VoiceEngine:
     """High-fidelity voice engine delivering studio-grade speech output."""
 
-    # Curated premium voices (Natural, fluent, commanding, non-robotic)
-    DEFAULT_VOICE = "en-GB-RyanNeural"  # Warm, natural, articulate Jarvis voice
-    DEFAULT_RATE = "+0%"
-    DEFAULT_PITCH = "+0Hz"
+    # Curated warm, natural human voices (no stiff robot/narrator tone)
+    DEFAULT_VOICE = "en-US-AndrewNeural"
+    DEFAULT_RATE = "+2%"
+    DEFAULT_PITCH = "-1Hz"
     ALT_VOICES = {
+        "buddy": "en-US-AndrewNeural",
+        "friend": "en-US-BrianNeural",
+        "chill": "en-US-BrianNeural",
+        "dost": "en-US-AndrewNeural",
         "christopher": "en-US-ChristopherNeural",
         "strong": "en-US-ChristopherNeural",
         "authority": "en-US-ChristopherNeural",
@@ -124,13 +128,13 @@ class VoiceEngine:
         "british_male": "en-GB-RyanNeural",
         "british_female": "en-GB-SoniaNeural",
         "sonia": "en-GB-SoniaNeural",
-        "american": "en-US-ChristopherNeural",
-        "american_male": "en-US-ChristopherNeural",
+        "american": "en-US-AndrewNeural",
+        "american_male": "en-US-AndrewNeural",
         "guy": "en-US-GuyNeural",
         "steffan": "en-US-SteffanNeural",
-        "american_calm": "en-US-GuyNeural",
+        "american_calm": "en-US-BrianNeural",
         "aria": "en-US-AriaNeural",
-        "female": "en-US-AriaNeural",
+        "female": "en-US-JennyNeural",
         "jenny": "en-US-JennyNeural",
         "neerja": "en-IN-NeerjaNeural",
         "indian": "en-IN-NeerjaNeural",
@@ -146,18 +150,18 @@ class VoiceEngine:
     @classmethod
     def get_available_voices(cls) -> List[tuple[str, str]]:
         return [
+            ("Andrew (Warm Best-Buddy Male — Recommended)", "en-US-AndrewNeural"),
+            ("Brian (Chill Natural Friend Male)", "en-US-BrianNeural"),
+            ("Guy (Casual Conversational Male)", "en-US-GuyNeural"),
+            ("Prabhat (Natural Indian Male)", "en-IN-PrabhatNeural"),
+            ("Ryan (Warm British Male)", "en-GB-RyanNeural"),
+            ("Jenny (Friendly Natural Female)", "en-US-JennyNeural"),
+            ("Neerja (Natural Indian Female)", "en-IN-NeerjaNeural"),
             ("Christopher (Strong Authoritative Male)", "en-US-ChristopherNeural"),
-            ("Andrew (Warm Confident Fluent Male)", "en-US-AndrewNeural"),
-            ("Brian (Natural Sincere Male)", "en-US-BrianNeural"),
-            ("Ryan (British Male)", "en-GB-RyanNeural"),
             ("Thomas (British Calm Male)", "en-GB-ThomasNeural"),
-            ("Steffan (Rational Deep Male)", "en-US-SteffanNeural"),
-            ("Guy (American Casual Male)", "en-US-GuyNeural"),
+            ("Steffan (Deep Calm Male)", "en-US-SteffanNeural"),
             ("Sonia (British Female)", "en-GB-SoniaNeural"),
             ("Aria (American Female)", "en-US-AriaNeural"),
-            ("Jenny (American Friendly Female)", "en-US-JennyNeural"),
-            ("Neerja (Indian English Female)", "en-IN-NeerjaNeural"),
-            ("Prabhat (Indian English Male)", "en-IN-PrabhatNeural"),
             ("William (Australian Male)", "en-AU-WilliamNeural"),
             ("Connor (Irish Male)", "en-IE-ConnorNeural")
         ]
@@ -252,6 +256,9 @@ class VoiceEngine:
             try:
                 if self._provider == "edgetts" and HAVE_EDGE_TTS and HAVE_MINIAUDIO and HAVE_SOUNDDEVICE:
                     success = self._speak_edge_stream(text)
+                    if not success and not self._stop_requested:
+                        time.sleep(0.2)
+                        success = self._speak_edge_stream(text)
                     if not success:
                         self._speak_pyttsx3(text)
                 else:

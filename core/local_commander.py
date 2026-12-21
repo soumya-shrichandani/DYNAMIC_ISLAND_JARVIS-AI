@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from typing import Callable, Dict, Optional, Tuple
 
-from config import get_user_name
+from config import get_first_name, get_user_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.memory_matrix import GLOBAL_MEMORY
 
@@ -39,7 +39,7 @@ def try_handle_local_command(
     clean = re.sub(r"^(?:can\s+you\s+|could\s+you\s+|please\s+|would\s+you\s+|kindly\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|just\s+)+", "", clean)
     clean = clean.strip()
 
-    user_name = get_user_name()
+    user_name = get_first_name()
 
     # Check whether an LLM backend is configured; only handle casual greetings offline
     # when running without any LLM key so real conversation always stays dynamic and human.
@@ -238,14 +238,14 @@ def try_handle_local_command(
 
     # ── 6. TIME & DATE ──────────────────────────────────────────────────────────
     if any(p in clean for p in ("what time is it", "current time", "tell me the time", "what is the time", "time right now")):
-        time_str = datetime.now().strftime("%I:%M %p")
-        msg = f"It's {time_str}, {get_user_name()}."
+        time_str = datetime.now().strftime("%I:%M %p").lstrip("0")
+        msg = f"It's {time_str}, {user_name}."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "system_time", res)
 
     if any(p in clean for p in ("what is the date", "today's date", "what day is today", "what date is today")):
-        date_str = datetime.now().strftime("%A, %B %d, %Y")
-        msg = f"Today is {date_str}, {get_user_name()}."
+        date_str = datetime.now().strftime("%A, %B %d")
+        msg = f"Today's {date_str}, {user_name}."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "system_date", res)
 
@@ -444,21 +444,21 @@ def try_handle_local_command(
         if v_target in GLOBAL_VOICE.ALT_VOICES:
             resolved_voice = GLOBAL_VOICE.ALT_VOICES[v_target]
             GLOBAL_VOICE.set_voice(resolved_voice)
-            msg = f"Switched voice over to {v_target.replace('_', ' ').title()}, {user_name}. How does this sound?"
+            msg = f"Switched over to {v_target.replace('_', ' ').title()}, {user_name}! Feel more like a friend now?"
             res = ToolExecutionResult(status="done", message=msg, data={"voice": resolved_voice, "alias": v_target})
             return (msg, "voice_control", res)
         else:
             for k, v in GLOBAL_VOICE.ALT_VOICES.items():
                 if v_target in k:
                     GLOBAL_VOICE.set_voice(v)
-                    msg = f"Switched voice over to {k.replace('_', ' ').title()}, {user_name}. How does this sound?"
+                    msg = f"Switched over to {k.replace('_', ' ').title()}, {user_name}! Feel better?"
                     res = ToolExecutionResult(status="done", message=msg, data={"voice": v, "alias": k})
                     return (msg, "voice_control", res)
 
     if any(p in clean for p in ("list voices", "available voices", "show voices")):
         from core.voice_engine import GLOBAL_VOICE
         v_list = [f"• {label}" for label, _ in GLOBAL_VOICE.get_available_voices()]
-        msg = f"Here are my voice options, {user_name}:\n" + "\n".join(v_list) + "\nJust say 'change voice to Christopher' or 'switch voice to Ryan' anytime."
+        msg = f"Here are my voice picks, {user_name}:\n" + "\n".join(v_list) + "\nJust tell me 'switch voice to Andrew' or 'change voice to Brian' anytime."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "voice_control", res)
 
@@ -467,11 +467,110 @@ def try_handle_local_command(
         from create_shortcut import create_desktop_shortcut
         ok, msg = create_desktop_shortcut()
         if ok:
-            reply = f"All set, {user_name}—your JARVIS desktop shortcut is right there on your Desktop now."
+            reply = f"Done deal, {user_name} — dropped your JARVIS shortcut right on your Desktop."
         else:
-            reply = f"Ran into a snag making the desktop shortcut: {msg}"
+            reply = f"Hit a bump making that shortcut, {user_name}: {msg}"
         res = ToolExecutionResult(status="done" if ok else "failed", message=reply)
         return (reply, "desktop_shortcut", res)
+
+    # ── 14. WINDOWS POPUP NOTIFICATIONS & SMART REPLY ENGINE ──────────────────
+    try:
+        from actions.notifications import has_pending_reply
+        if has_pending_reply():
+            if clean in (
+                "yes", "yes send", "yes send it", "send it", "send reply", "send the reply",
+                "confirm", "confirm send", "go ahead", "do it", "haan", "haan bhej do", "bhej do", "kar do"
+            ):
+                res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "send_reply", "_human_confirmed": True})
+                if tool_cb:
+                    tool_cb("notifications", {"action": "send_reply"}, res)
+                return (res.message, "notifications", res)
+            if clean in ("no", "cancel", "cancel reply", "dont send", "don't send", "mat bhejo", "nahi", "abort"):
+                res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "cancel_reply"})
+                if tool_cb:
+                    tool_cb("notifications", {"action": "cancel_reply"}, res)
+                return (res.message, "notifications", res)
+            re_edit = re.search(r"^(?:change\s+(?:it|reply)\s+to|edit\s+reply\s+to|instead\s+(?:write|say))\s+(.+)", clean)
+            if re_edit:
+                res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "draft_reply", "reply_instruction": re_edit.group(1).strip()})
+                if tool_cb:
+                    tool_cb("notifications", {"action": "draft_reply"}, res)
+                return (res.message, "notifications", res)
+    except Exception:
+        pass
+
+    want_otp = any(w in clean for w in ("with otp", "include otp", "read otp", "tell otp", "otp batao"))
+
+    if any(p in clean for p in ("mark notifications read", "clear notifications", "clear my notifications", "notifications clear")):
+        res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "mark_read"})
+        if tool_cb:
+            tool_cb("notifications", {"action": "mark_read"}, res)
+        return (res.message, "notifications", res)
+
+    # Specific person/app popup query: "what did rahul send", "rahul ne kya bheja", "whatsapp notifications"
+    notif_from = (
+        re.search(r"what\s+did\s+([a-zA-Z0-9_.\s]+?)\s+(?:send|message|text|write|mail)", clean)
+        or re.search(r"([a-zA-Z0-9_.\s]+?)\s+(?:ne|pe)\s+kya\s+(?:bheja|likha|message\s+kiya|aaya)", clean)
+        or re.search(r"(?:notifications|messages|dms|mails)\s+from\s+([a-zA-Z0-9_.\s]+)", clean)
+        or re.search(r"^(?:check|read|show|get|tell)?\s*(?:my\s+|all\s+)?(whatsapp|instagram|insta|telegram|discord|gmail|email|outlook|phone\s*link)\s+(?:ke\s+)?(?:notifications|notification|messages|message|alerts|mails|mail|updates)$", clean)
+    )
+    if notif_from:
+        target_q = notif_from.group(1).strip()
+        if target_q == "insta":
+            target_q = "instagram"
+        elif target_q == "gmail":
+            target_q = "email"
+        res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "read_from", "query": target_q, "include_otp": want_otp})
+        if tool_cb:
+            tool_cb("notifications", {"action": "read_from", "query": target_q}, res)
+        return (res.message, "notifications", res)
+
+    if any(p in clean for p in (
+        "read notifications", "read my notifications", "read all notifications", "notifications padho", "notification padho",
+        "notifications read", "saare notifications padho", "who messaged me", "kisne kya bheja", "kiska message aaya",
+        "read my messages"
+    )):
+        res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "read", "include_otp": want_otp})
+        if tool_cb:
+            tool_cb("notifications", {"action": "read"}, res)
+        return (res.message, "notifications", res)
+
+    if any(p in clean for p in (
+        "check notifications", "check my notifications", "check all notifications", "any notifications",
+        "notification summary", "unread notifications", "kya notifications", "kya notification",
+        "mere notifications", "notifications check karo", "refresh notifications"
+    )):
+        res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "summary", "include_otp": want_otp})
+        if tool_cb:
+            tool_cb("notifications", {"action": "summary"}, res)
+        return (res.message, "notifications", res)
+
+    # Smart Reply draft: "reply to Rahul (on WhatsApp) saying I am in a meeting", "Rahul ko reply karo ..."
+    reply_match = (
+        re.search(r"^(?:smart\s+|intelligent\s+)?reply\s+(?:to\s+)?([a-zA-Z0-9_.@\s]+?)(?:\s+on\s+(whatsapp|instagram|insta|telegram|discord|email|gmail|outlook))?(?:\s+(?:saying|that|with)\s+(.+))?$", clean)
+        or re.search(r"^([a-zA-Z0-9_.@\s]+?)\s+ko\s+(?:smart\s+)?reply\s+(?:karo|do|de\s+do|bhejo)(?:\s+(?:ki\s+)?(.+))?$", clean)
+    )
+    if reply_match:
+        rec = (reply_match.group(1) or "").strip()
+        if reply_match.re.groups >= 3:
+            app_h = (reply_match.group(2) or "").strip()
+            inst = (reply_match.group(3) or "").strip()
+        else:
+            app_h = ""
+            inst = (reply_match.group(2) or "").strip()
+        if app_h == "insta":
+            app_h = "instagram"
+        if rec in ("last message", "latest notification", "this message", "notification"):
+            rec = ""
+        elif rec and "@" not in rec:
+            rec = rec.title()
+        res = GLOBAL_REGISTRY.execute_tool(
+            "notifications",
+            {"action": "draft_reply", "recipient": rec, "app_name": app_h, "reply_instruction": inst},
+        )
+        if tool_cb:
+            tool_cb("notifications", {"action": "draft_reply", "recipient": rec, "app_name": app_h}, res)
+        return (res.message, "notifications", res)
 
     # Not a local offline task -> delegate to LLM / cognitive matrix
     return None

@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QStackedWidget, QVBoxLayout, QWidget
 )
 
-from config import get_user_name
+from config import get_first_name, get_user_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
 from core.engine import GLOBAL_ENGINE
@@ -200,7 +200,7 @@ class MainWindow(QMainWindow):
 
         f_layout.addStretch()
 
-        self.lbl_footer_status = QLabel("SYSTEM: ACTIVE // 32 AUTONOMOUS TOOLS LOADED")
+        self.lbl_footer_status = QLabel("SYSTEM: ACTIVE // 33 AUTONOMOUS TOOLS LOADED")
         self.lbl_footer_status.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self.lbl_footer_status.setStyleSheet("color: #00f3ff;")
         f_layout.addWidget(self.lbl_footer_status)
@@ -347,23 +347,25 @@ class MainWindow(QMainWindow):
         GLOBAL_ENGINE.process_command(text, source="terminal")
 
     def _handle_tactical_action(self, action_key: str) -> None:
-        user = get_user_name()
+        user = get_first_name()
         if action_key == "listen":
             GLOBAL_AUDIO_MANAGER.set_muted(False)
             GLOBAL_STT.set_muted(False)
             GLOBAL_STT.set_paused(False)
             GLOBAL_WAKE.wake("manual_button")
-            GLOBAL_ENGINE.speak(f"Listening, {user}.")
+            GLOBAL_ENGINE.speak(f"I'm all ears, {user}!")
             self.view_hud.set_status_text("LISTENING")
         elif action_key == "mute":
             new_mute = not GLOBAL_AUDIO_MANAGER.is_muted
             GLOBAL_AUDIO_MANAGER.set_muted(new_mute)
             GLOBAL_STT.set_muted(new_mute)
-            msg = f"Microphone muted, {user}." if new_mute else "Microphone unmuted."
+            msg = f"Gotcha {user}, mic's muted." if new_mute else "Mic's back on!"
             GLOBAL_ENGINE.speak(msg)
             self.view_hud.set_status_text("MUTED" if new_mute else "LISTENING")
         elif action_key == "hand_gesture":
             GLOBAL_ENGINE.process_command("toggle hand gesture", source="action_dock")
+        elif action_key == "notifications":
+            GLOBAL_ENGINE.process_command("check notifications", source="action_dock")
         elif action_key == "scan_screen":
             GLOBAL_ENGINE.process_command("Capture and inspect the current desktop screen", source="action_dock")
         elif action_key == "scan_camera":
