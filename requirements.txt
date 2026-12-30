@@ -1,49 +1,59 @@
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 
-# ── Graphical User Interface (Cyber-Glassmorphism & 3D Cyber Core) ───────────────
+# ── Graphical User Interface (Morphing Dynamic Island) ────────────────────────────
 PyQt6>=6.6.0,<7.0.0
 
-# ── Acoustic Sensory, Audio I/O & Speech Recognition ──────────────────────────────
-edge-tts>=6.1.0
-miniaudio>=1.50
+# ── Voice, Audio I/O & Hybrid Speech Recognition ──────────────────────────────────
+edge-tts>=6.1.0,<8.0.0
+miniaudio>=1.50,<2.0.0
 sounddevice>=0.4.6,<1.0.0
 SpeechRecognition>=3.10.0,<4.0.0
+PyAudio>=0.2.14; sys_platform == 'win32'
 pyttsx3>=2.90,<3.0.0
 numpy>=1.24.0,<3.0.0
+scipy>=1.11.0,<2.0.0
 
-# ── Cognitive Intelligence Matrix (Cloud & Edge Providers) ────────────────────────
+# ── AI Providers & HTTP ───────────────────────────────────────────────────────────
 google-genai>=2.0.0,<3.0.0
 requests>=2.31.0,<3.0.0
 httpx>=0.27.0,<1.0.0
 
-# ── Web Intelligence, Deep Research & Scraping ────────────────────────────────────
+# ── Web Search & Media ────────────────────────────────────────────────────────────
 beautifulsoup4>=4.12.0,<5.0.0
 ddgs>=9.0.0,<10.0.0
-yt-dlp
+yt-dlp>=2024.0.0
 
-# ── Hardware Telemetry & Automation ───────────────────────────────────────────────
+# ── System Telemetry, Vision & Desktop Automation ─────────────────────────────────
 psutil>=5.9.0,<8.0.0
 Send2Trash>=1.8.0,<3.0.0
 Pillow>=10.0.0,<13.0.0
 opencv-python>=4.8.0,<5.0.0
-mediapipe>=0.10.0
-pyautogui>=0.9.54
+mediapipe>=0.10.0,<1.0.0
+pyautogui>=0.9.54,<1.0.0
+pyperclip>=1.8.2,<2.0.0
 mss>=9.0.0,<11.0.0
 
-# ── Document Intelligence (PDF, Word, Code) ───────────────────────────────────────
+# ── Document Intelligence (PDF, Word) ─────────────────────────────────────────────
 pdfplumber>=0.10.0,<1.0.0
-PyPDF2>=3.0.0,<4.0.0
+pypdf>=4.0.0,<6.0.0
 python-docx>=1.0.0,<2.0.0
 
-# ── Remote Smartphone Cyber Dashboard (FastAPI & WebSockets) ─────────────────────
+# ── Remote Mobile Dashboard (Authenticated FastAPI & WebSockets) ──────────────────
 fastapi>=0.110.0,<1.0.0
 uvicorn[standard]>=0.27.0,<1.0.0
 websockets>=12.0,<18.0
 
-# ── Windows Operating System Extensions ───────────────────────────────────────────
-comtypes>=1.4.0; sys_platform == 'win32'
+# ── Windows Extensions ────────────────────────────────────────────────────────────
+comtypes>=1.4.0,<2.0.0; sys_platform == 'win32'
 pycaw>=20240101; sys_platform == 'win32'
 pywin32>=306; sys_platform == 'win32'
-pynvml>=11.5.0; sys_platform == 'win32'
+pywinauto>=0.6.8; sys_platform == 'win32'
+nvidia-ml-py>=12.0.0; sys_platform == 'win32'
+
+# ── Optional Extras (install as needed) ───────────────────────────────────────────
+# playwright>=1.40.0        (full browser automation; run: playwright install chromium)
+# pandas>=2.0.0 openpyxl>=3.1.0 python-pptx>=0.6.23  (CSV/Excel/PPTX processing)
+# pydub>=0.25.1 youtube-transcript-api>=0.6.0        (audio & YouTube transcripts)
+# pygetwindow>=0.0.9 wmi>=1.5.1                      (extended Windows telemetry/games)

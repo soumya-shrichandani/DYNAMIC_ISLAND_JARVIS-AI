@@ -1,21 +1,23 @@
 """
 JARVIS - Fast File Intelligence & Commander Engine
-Lightning-fast file location across Desktop, Documents, Downloads, and drives in milliseconds.
+Lightning-fast file location across Desktop, Documents, Downloads, and user directories.
 
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 """
 
 from __future__ import annotations
 
+import glob
 import os
 import platform
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
+from config import get_desktop_dir, get_user_name
 from core.action_registry import ToolExecutionResult
 from core.safety_gate import GLOBAL_SAFETY_GATE
 from core.undo_system import GLOBAL_UNDO
@@ -26,86 +28,118 @@ try:
 except ImportError:
     HAVE_TRASH = False
 
+_SYS = platform.system()
+
 IGNORE_DIRS = {
     "node_modules", ".git", ".vscode", "venv", ".venv", "appdata",
     "site-packages", "__pycache__", "$recycle.bin", "system volume information",
-    "windows", "program files", "program files (x86)"
+    "windows", "program files", "program files (x86)",
 }
 
 
+def _is_protected_delete_target(target: Path) -> bool:
+    """Protects drive roots, home root, OS directories, and top-level user folders."""
+    resolved = target.resolve()
+    if resolved == resolved.parent:
+        return True
+    home = Path.home().resolve()
+    protected = {
+        home,
+        get_desktop_dir().resolve(),
+        home / "Downloads",
+        home / "Documents",
+        home / "Pictures",
+        home / "Music",
+        home / "Videos",
+    }
+    if resolved in protected:
+        return True
+    low = str(resolved).replace("\\", "/").lower()
+    sys_root = os.environ.get("SystemRoot", r"C:\Windows").replace("\\", "/").lower()
+    pf = os.environ.get("ProgramFiles", "").replace("\\", "/").lower()
+    pf86 = os.environ.get("ProgramFiles(x86)", "").replace("\\", "/").lower()
+    for prefix in (sys_root, pf, pf86, "/etc", "/bin", "/sbin", "/usr", "/boot", "/root", "/system"):
+        if prefix and (low == prefix or low.startswith(prefix.rstrip("/") + "/")):
+            return True
+    return False
+
+
 def _search_files_fast(query: str, root_dir: Optional[Path] = None, max_results: int = 6) -> List[Path]:
-    """Blazing fast prioritized search across key user locations first."""
-    clean = query.strip().lower()
+    """Fast prioritized search across key user locations (escapes glob metacharacters)."""
+    clean = str(query or "").strip().lower()
+    if not clean:
+        return []
     matches: List[Path] = []
     home = Path.home()
 
-    # Phase 1: High-priority immediate user directories (Desktop, Downloads, Documents)
-    immediate_dirs = [
-        home / "Desktop",
-        home / "Downloads",
-        home / "Documents"
-    ]
+    if root_dir:
+        search_phases = [[root_dir]]
+    else:
+        search_phases = [
+            [get_desktop_dir(), home / "Downloads", home / "Documents"],
+            [home / "Pictures", home / "Videos", home / "Projects"],
+        ]
 
-    for fdir in immediate_dirs:
-        if not fdir.exists():
-            continue
-        try:
-            for item in fdir.rglob(f"*{clean}*"):
-                if any(part.lower() in IGNORE_DIRS or part.startswith(".") for part in item.parts):
-                    continue
-                matches.append(item)
-                if len(matches) >= max_results:
-                    return matches
-        except Exception:
-            continue
-
-    if matches:
-        return matches
-
-    # Phase 2: If root_dir explicitly given or not found in top folders, search root_dir or Pictures/Videos/Projects
-    secondary_dirs = [root_dir] if root_dir else [home / "Pictures", home / "Videos", Path("C:\\gg")]
-
-    for sdir in secondary_dirs:
-        if not sdir or not sdir.exists():
-            continue
-        try:
-            for root, dirs, files in os.walk(sdir):
-                dirs[:] = [d for d in dirs if d.lower() not in IGNORE_DIRS and not d.startswith(".")]
-                for fname in files:
-                    if clean in fname.lower():
-                        matches.append(Path(root) / fname)
-                        if len(matches) >= max_results:
-                            return matches
-        except Exception:
-            continue
+    esc = glob.escape(clean)
+    for phase in search_phases:
+        for fdir in phase:
+            if not fdir or not fdir.exists():
+                continue
+            try:
+                for item in fdir.rglob(f"*{esc}*"):
+                    if any(part.lower() in IGNORE_DIRS or part.startswith(".") for part in item.parts):
+                        continue
+                    matches.append(item)
+                    if len(matches) >= max_results:
+                        return matches
+            except Exception:
+                continue
+        if matches:
+            return matches
 
     return matches
 
 
 def _read_document_content(file_path: Path, max_chars: int = 4000) -> str:
     ext = file_path.suffix.lower()
-    if ext in (".txt", ".py", ".md", ".json", ".csv", ".log", ".yaml", ".yml", ".ini", ".cfg", ".html", ".js", ".css"):
+    if ext in (".txt", ".py", ".md", ".json", ".csv", ".log", ".yaml", ".yml", ".ini", ".cfg", ".html", ".js", ".css", ".xml"):
         try:
-            return file_path.read_text(encoding="utf-8", errors="replace")[:max_chars]
+            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read(max_chars)
         except Exception as exc:
             return f"Error reading file: {exc}"
 
     elif ext == ".pdf":
         try:
             import pdfplumber
-            parts = []
+            parts: List[str] = []
+            total = 0
             with pdfplumber.open(file_path) as pdf:
                 for page in pdf.pages[:8]:
-                    txt = page.extract_text()
+                    txt = page.extract_text() or ""
                     if txt:
                         parts.append(txt)
+                        total += len(txt)
+                        if total >= max_chars:
+                            break
             return "\n\n".join(parts)[:max_chars]
         except Exception:
             try:
-                import PyPDF2
+                try:
+                    from pypdf import PdfReader  # type: ignore
+                except ImportError:
+                    from PyPDF2 import PdfReader  # type: ignore
                 with open(file_path, "rb") as f:
-                    r = PyPDF2.PdfReader(f)
-                    return "\n\n".join([p.extract_text() or "" for p in r.pages[:8]])[:max_chars]
+                    r = PdfReader(f)
+                    parts = []
+                    total = 0
+                    for p in r.pages[:8]:
+                        txt = p.extract_text() or ""
+                        parts.append(txt)
+                        total += len(txt)
+                        if total >= max_chars:
+                            break
+                    return "\n\n".join(parts)[:max_chars]
             except Exception as exc:
                 return f"Error extracting PDF: {exc}"
 
@@ -120,33 +154,58 @@ def _read_document_content(file_path: Path, max_chars: int = 4000) -> str:
     return f"Document format {ext} cannot be read as plain text."
 
 
+def _restore_from_trash(original: Path) -> bool:
+    if _SYS != "Windows":
+        return False
+    try:
+        import win32com.client
+        shell = win32com.client.Dispatch("Shell.Application")
+        bin_folder = shell.NameSpace(10)
+        for item in bin_folder.Items():
+            if (
+                str(bin_folder.GetDetailsOf(item, 1)).strip().lower() == str(original.parent).strip().lower()
+                and str(item.Name).strip().lower() == original.name.strip().lower()
+            ):
+                item.InvokeVerb("UNDELETE")
+                return True
+    except Exception:
+        pass
+    return False
+
+
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 
 
 def file_commander(action: str, query: str = "", path: str = "", content: str = "") -> ToolExecutionResult:
-    act = action.lower().strip()
+    act = str(action or "").lower().strip()
+    query = str(query or "").strip()
+    path = str(path or "").strip()
+    user = get_user_name()
 
     if act in ("locate", "search", "find"):
+        if not query:
+            return ToolExecutionResult(status="failed", message="Please provide a search query.")
         target_root = Path(path).expanduser().resolve() if path else None
         results = _search_files_fast(query, root_dir=target_root)
         if not results:
             return ToolExecutionResult(
                 status="unverified",
-                message=f"I searched your drives, Sir, but found no files matching '{query}'."
+                message=f"I searched your folders, {user}, but found no files matching '{query}'."
             )
-
-        lines = [f"• {p.name}  ({p.parent})" for p in results]
+        lines = [f"- {p.name} ({p.parent})" for p in results]
         return ToolExecutionResult(
             status="done",
-            message=f"Located {len(results)} file(s) matching '{query}', Sir:\n\n" + "\n".join(lines),
-            data={"matches": [str(p) for p in results]}
+            message=f"Located {len(results)} file(s) matching '{query}', {user}:\n\n" + "\n".join(lines),
+            data={"matches": [str(p) for p in results]},
         )
 
     elif act == "open":
         target = Path(path).expanduser().resolve() if path else None
         if not target or not target.exists():
+            if path and not query:
+                return ToolExecutionResult(status="failed", message=f"File not found: '{path}'.")
             matches = _search_files_fast(query or path, max_results=1)
             if matches:
                 target = matches[0]
@@ -154,14 +213,16 @@ def file_commander(action: str, query: str = "", path: str = "", content: str = 
                 return ToolExecutionResult(status="failed", message=f"Could not locate file to open: '{query or path}'.")
 
         try:
-            if platform.system() == "Windows":
+            if _SYS == "Windows":
                 os.startfile(str(target))
+            elif _SYS == "Darwin":
+                subprocess.Popen(["open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
-                subprocess.Popen(["xdg-open", str(target)])
+                subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return ToolExecutionResult(
                 status="done",
-                message=f"Opened '{target.name}' in its default application, Sir.",
-                data={"path": str(target)}
+                message=f"Opened '{target.name}' in its default application, {user}.",
+                data={"path": str(target)},
             )
         except Exception as exc:
             return ToolExecutionResult(status="failed", message=f"Failed to open '{target.name}': {exc}")
@@ -169,6 +230,8 @@ def file_commander(action: str, query: str = "", path: str = "", content: str = 
     elif act in ("reveal", "show_in_explorer"):
         target = Path(path).expanduser().resolve() if path else None
         if not target or not target.exists():
+            if path and not query:
+                return ToolExecutionResult(status="failed", message=f"File not found: '{path}'.")
             matches = _search_files_fast(query or path, max_results=1)
             if matches:
                 target = matches[0]
@@ -176,16 +239,22 @@ def file_commander(action: str, query: str = "", path: str = "", content: str = 
                 return ToolExecutionResult(status="failed", message=f"Could not find '{query or path}' to reveal.")
 
         try:
-            if platform.system() == "Windows":
-                subprocess.Popen(f'explorer /select,"{target}"')
-                return ToolExecutionResult(status="done", message=f"Revealed '{target.name}' in File Explorer, Sir.")
-            return ToolExecutionResult(status="unverified", message="Reveal in explorer only supported on Windows.")
+            if _SYS == "Windows":
+                subprocess.Popen(["explorer", f"/select,{target}"])
+                return ToolExecutionResult(status="done", message=f"Revealed '{target.name}' in File Explorer, {user}.")
+            if _SYS == "Darwin":
+                subprocess.Popen(["open", "-R", str(target)])
+                return ToolExecutionResult(status="done", message=f"Revealed '{target.name}' in Finder, {user}.")
+            subprocess.Popen(["xdg-open", str(target.parent)])
+            return ToolExecutionResult(status="done", message=f"Opened folder containing '{target.name}', {user}.")
         except Exception as exc:
             return ToolExecutionResult(status="failed", message=f"Error revealing file: {exc}")
 
     elif act == "read":
         target = Path(path).expanduser().resolve() if path else None
         if not target or not target.exists():
+            if path and not query:
+                return ToolExecutionResult(status="failed", message=f"File not found: '{path}'.")
             matches = _search_files_fast(query or path, max_results=1)
             if matches:
                 target = matches[0]
@@ -195,53 +264,85 @@ def file_commander(action: str, query: str = "", path: str = "", content: str = 
         text = _read_document_content(target)
         return ToolExecutionResult(
             status="done",
-            message=f"Contents of '{target.name}':\n\n{text[:2000]}...",
-            data={"content": text, "path": str(target)}
+            message=f"Contents of '{target.name}':\n\n{text[:2000]}",
+            data={"content": text, "path": str(target)},
         )
 
     elif act in ("write", "create"):
         if not path:
-            return ToolExecutionResult(status="failed", message="Please specify target file path, Sir.")
+            return ToolExecutionResult(status="failed", message=f"Please specify target file path, {user}.")
         target = Path(path).expanduser().resolve()
+        if _is_protected_delete_target(target):
+            return ToolExecutionResult(status="failed", message=f"Refused to write to protected path: '{target}'.")
+        existed = target.exists()
+        previous: Optional[str] = None
+        undoable = True
+        if existed:
+            try:
+                if target.stat().st_size <= 1_000_000:
+                    previous = target.read_text(encoding="utf-8", errors="replace")
+                else:
+                    undoable = False
+            except Exception:
+                undoable = False
+
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        return ToolExecutionResult(status="done", message=f"File created: '{target.name}', Sir.", data={"path": str(target)})
+        target.write_text(str(content or ""), encoding="utf-8")
+        if undoable:
+            if not existed:
+                GLOBAL_UNDO.push("file_write", f"created {target.name}", lambda p=target: (p.unlink(missing_ok=True) or True))
+            elif previous is not None:
+                def _restore_prev(p=target, prev=previous):
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(prev, encoding="utf-8")
+                    return True
+                GLOBAL_UNDO.push("file_write", f"overwrote {target.name}", _restore_prev)
+        return ToolExecutionResult(status="done", message=f"File saved: '{target.name}', {user}.", data={"path": str(target)})
 
     elif act in ("delete", "remove", "trash"):
-        target = Path(path).expanduser().resolve() if path else None
-        if not target or not target.exists():
-            matches = _search_files_fast(query or path, max_results=1)
-            if matches:
-                target = matches[0]
-            else:
-                return ToolExecutionResult(status="failed", message=f"File not found: '{query or path}'.")
+        # Never fuzzy-search when an explicit path was supplied for deletion.
+        if path:
+            target = Path(path).expanduser().resolve()
+            if not target.exists():
+                return ToolExecutionResult(status="failed", message=f"File not found: '{path}'. Nothing was deleted.")
+        else:
+            if not query:
+                return ToolExecutionResult(status="failed", message="Specify the exact file path to delete.")
+            matches = _search_files_fast(query, max_results=1)
+            if not matches:
+                return ToolExecutionResult(status="failed", message=f"File not found: '{query}'.")
+            target = matches[0].resolve()
 
-        confirmed = GLOBAL_SAFETY_GATE.request_authorization(
-            title=f"File Deletion: {target.name}",
-            details=f"Move '{target.name}' to the Recycle Bin?"
-        )
-        if not confirmed:
-            return ToolExecutionResult(status="failed", message="File deletion cancelled by user.")
+        if _is_protected_delete_target(target):
+            return ToolExecutionResult(status="failed", message=f"Refused to delete protected path: '{target}'.")
+
+        if GLOBAL_SAFETY_GATE.is_confirmation_enabled():
+            confirmed = GLOBAL_SAFETY_GATE.request_authorization(
+                title=f"File Deletion: {target.name}",
+                details=f"Delete '{target}'?"
+            )
+            if not confirmed:
+                return ToolExecutionResult(status="failed", message="File deletion cancelled.")
 
         if HAVE_TRASH:
             send2trash(str(target))
-            return ToolExecutionResult(status="done", message=f"Moved '{target.name}' to the Recycle Bin, Sir.")
+            GLOBAL_UNDO.push("file_trash", f"trashed {target.name}", lambda p=target: _restore_from_trash(p))
+            return ToolExecutionResult(status="done", message=f"Moved '{target.name}' to the Recycle Bin, {user}.")
+        if target.is_file():
+            target.unlink()
         else:
-            if target.is_file():
-                target.unlink()
-            else:
-                shutil.rmtree(target)
-            return ToolExecutionResult(status="done", message=f"Deleted '{target.name}', Sir.")
+            shutil.rmtree(target)
+        return ToolExecutionResult(status="done", message=f"Permanently deleted '{target.name}' (send2trash not installed), {user}.")
 
     elif act == "list_dir":
         target = Path(path).expanduser().resolve() if path else Path.cwd()
         if not target.is_dir():
             return ToolExecutionResult(status="failed", message=f"Path is not a directory: {path}")
-        entries = [p.name + ("/" if p.is_dir() else "") for p in target.iterdir()][:30]
+        entries = [p.name + ("/" if p.is_dir() else "") for p in sorted(target.iterdir())][:40]
         return ToolExecutionResult(
             status="done",
             message=f"Directory contents of {target.name}:\n" + ", ".join(entries),
-            data={"entries": entries}
+            data={"entries": entries},
         )
 
     return ToolExecutionResult(status="failed", message=f"Unknown file commander action: '{action}'")
@@ -249,7 +350,7 @@ def file_commander(action: str, query: str = "", path: str = "", content: str = 
 
 TOOL_DEFINITION = {
     "name": "file_commander",
-    "description": "Fast file location across user drives, opening files, revealing in Explorer, reading docs, writing files, and safe trash.",
+    "description": "Fast file location across user folders, opening files, revealing in Explorer/Finder, reading docs, writing files, and safe trash.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -10,14 +10,76 @@ hand gesture workstation, persistent memory, and power commands instantly withou
 
 from __future__ import annotations
 
+import os
 import re
+import threading
 import time
 from datetime import datetime
 from typing import Callable, Dict, Optional, Tuple
 
-from config import get_first_name, get_user_name
+from config import get_first_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.memory_matrix import GLOBAL_MEMORY
+
+_KEY_CACHE_LOCK = threading.Lock()
+_KEY_CACHE_TS = 0.0
+_KEY_CACHE_VAL = False
+_KEY_CACHE_TTL_S = 15.0
+
+_NEGATION_RE = re.compile(
+    r"\b(?:don't|dont|do\s+not|not|never|shouldn't|shouldnt|can't|cant|cannot|won't|wont|wouldn't|wouldnt)\b",
+    re.IGNORECASE,
+)
+_QUESTION_PREFIX_RE = re.compile(
+    r"^(?:what(?:'s|\s+is|\s+are|\s+does|\s+did|\s+do)?|why|how(?:\s+to|\s+do|\s+does|\s+can)?|when|where|who|is|are|does|do|did|should|tell\s+me\s+about|define|meaning\s+of)\b",
+    re.IGNORECASE,
+)
+_FILE_EXT_RE = re.compile(r"\.[a-z0-9]{1,6}\b", re.IGNORECASE)
+
+
+def _has_llm_key() -> bool:
+    """Cached check for whether a cloud or local LLM provider is configured."""
+    global _KEY_CACHE_TS, _KEY_CACHE_VAL
+    now = time.monotonic()
+    with _KEY_CACHE_LOCK:
+        if now - _KEY_CACHE_TS < _KEY_CACHE_TTL_S:
+            return _KEY_CACHE_VAL
+    val = False
+    try:
+        from config import load_config
+        p_cfg = load_config().get("providers", {})
+        prov = (p_cfg.get("llm_provider") or "gemini").lower()
+        val = bool(
+            p_cfg.get("gemini_api_key")
+            or os.environ.get("GEMINI_API_KEY")
+            or p_cfg.get(f"{prov}_api_key")
+            or prov in ("ollama", "lm_studio")
+        )
+    except Exception:
+        val = False
+    with _KEY_CACHE_LOCK:
+        _KEY_CACHE_TS = now
+        _KEY_CACHE_VAL = val
+    return val
+
+
+def _is_negated(text: str) -> bool:
+    return bool(_NEGATION_RE.search(text))
+
+
+def _is_question(raw_low: str, clean: str) -> bool:
+    return raw_low.rstrip().endswith("?") or bool(_QUESTION_PREFIX_RE.match(clean))
+
+
+def _display_name_case(raw_recipient: str) -> str:
+    rec = (raw_recipient or "").strip()
+    if not rec:
+        return ""
+    if "@" in rec:
+        return rec
+    if rec.islower() and all(part.isalpha() for part in rec.split()):
+        return rec.title()
+    return rec
 
 
 def try_handle_local_command(
@@ -35,28 +97,20 @@ def try_handle_local_command(
     low = raw.lower()
 
     # Normalize by stripping wake phrases and conversational filler prefixes
-    clean = re.sub(r"^(?:hey\s+|ok\s+|hi\s+|hello\s+)?jarvis\s*[,:\-]?\s*", "", low)
-    clean = re.sub(r"^(?:can\s+you\s+|could\s+you\s+|please\s+|would\s+you\s+|kindly\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|just\s+)+", "", clean)
-    clean = clean.strip()
+    clean_raw = re.sub(r"^(?:hey\s+|ok\s+|hi\s+|hello\s+)?jarvis\s*[,:\-]?\s*", "", raw, flags=re.IGNORECASE)
+    clean_raw = re.sub(
+        r"^(?:can\s+you\s+|could\s+you\s+|please\s+|would\s+you\s+|kindly\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|just\s+)+",
+        "",
+        clean_raw,
+        flags=re.IGNORECASE,
+    ).strip()
+    clean = clean_raw.lower().rstrip(".!").strip()
+    if not clean:
+        return None
 
     user_name = get_first_name()
-
-    # Check whether an LLM backend is configured; only handle casual greetings offline
-    # when running without any LLM key so real conversation always stays dynamic and human.
-    has_llm_key = False
-    try:
-        import os
-        from config import load_config
-        p_cfg = load_config().get("providers", {})
-        prov = (p_cfg.get("llm_provider") or "gemini").lower()
-        has_llm_key = bool(
-            p_cfg.get("gemini_api_key")
-            or os.environ.get("GEMINI_API_KEY")
-            or p_cfg.get(f"{prov}_api_key")
-            or prov in ("ollama", "lm_studio")
-        )
-    except Exception:
-        pass
+    negated = _is_negated(clean)
+    question = _is_question(low, clean)
 
     # ── 0. CREATOR & DEVELOPER IDENTITY (offline fast-path) ──────────────────────
     if any(p in clean for p in (
@@ -68,192 +122,227 @@ def try_handle_local_command(
         res = ToolExecutionResult(status="done", message=msg, data={"creator": "Soumya Shrichandani"})
         return (msg, "creator_identity", res)
 
-    # ── 0b. OFFLINE GREETING FALLBACK (when no LLM API key is available) ─────────
-    if not has_llm_key:
+    # ── 0b. OFFLINE GREETING FALLBACK (checked lazily only on exact greeting match) ──
+    if clean in (
+        "hi", "hello", "hey", "hii", "yo", "sup", "jarvis",
+        "how are you", "how are you doing", "how r u", "whats up", "what's up", "kaise ho",
+        "good morning", "morning", "good afternoon", "good evening", "good night",
+        "thank you", "thanks", "thnx", "ty", "shukriya",
+        "who are you", "what is your name", "what's your name",
+    ) and not _has_llm_key():
         if clean in ("hi", "hello", "hey", "hii", "yo", "sup", "jarvis"):
             msg = f"Hey {user_name}, what are we getting into?"
             return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
-
         if clean in ("how are you", "how are you doing", "how r u", "whats up", "what's up", "kaise ho"):
             msg = f"Running smooth and ready for anything, {user_name}. What's the plan?"
             return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
-
         if clean in ("good morning", "morning", "good afternoon", "good evening", "good night"):
             msg = f"{clean.title()}, {user_name}! Ready whenever you are."
             return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
-
         if clean in ("thank you", "thanks", "thnx", "ty", "shukriya"):
             msg = f"Anytime, {user_name}!"
             return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
-
         if clean in ("who are you", "what is your name", "what's your name"):
             msg = "I'm Jarvis, your autonomous personal partner—created by my developer dad, Soumya Shrichandani."
             return (msg, "instant_chat", ToolExecutionResult(status="done", message=msg))
 
-    # ── 1. SYSTEM POWER & SECURITY ───────────────────────────────────────────────
-    if any(p in clean for p in ("cancel shutdown", "abort shutdown", "stop shutdown")):
+    # ── 1. SYSTEM POWER & SECURITY (anchored, rejects negations & questions) ─────
+    if re.match(r"^(?:cancel|abort|stop)\s+(?:the\s+)?shutdown$", clean):
         res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "cancel_shutdown"})
         if tool_cb:
             tool_cb("computer_control", {"command": "cancel_shutdown"}, res)
         return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("shutdown", "shut down", "power off", "turn off the pc", "turn off the computer", "turn off computer")):
-        sec_match = re.search(r"in\s+(\d+)\s*(?:seconds|secs|s)", clean)
-        delay = int(sec_match.group(1)) if sec_match else 0
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "shutdown", "delay_seconds": delay})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "shutdown"}, res)
-        return (res.message, "computer_control", res)
+    if not negated and not question:
+        shutdown_m = re.match(
+            r"^(?:shutdown|shut\s+down|power\s+off|turn\s+off)(?:\s+(?:the\s+|my\s+)?(?:pc|computer|system|machine|laptop))?(?:\s+in\s+(\d+)\s*(?:seconds|secs|s))?$",
+            clean,
+        )
+        if shutdown_m:
+            delay = int(shutdown_m.group(1)) if shutdown_m.group(1) else 0
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "shutdown", "delay_seconds": delay})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "shutdown", "delay_seconds": delay}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("restart", "reboot", "restart pc", "restart the computer")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "restart"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "restart"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^(?:restart|reboot)(?:\s+(?:the\s+|my\s+)?(?:pc|computer|system|machine|laptop))?$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "restart"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "restart"}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("lock screen", "lock pc", "lock the computer", "lock workstation")) or clean == "lock":
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "lock_screen"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "lock_screen"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^lock(?:\s+(?:the\s+|my\s+)?(?:screen|pc|computer|workstation|system|laptop))?$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "lock_screen"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "lock_screen"}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("sleep", "hibernate", "standby mode", "put computer to sleep")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "sleep"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "sleep"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^(?:sleep|hibernate|put\s+(?:the\s+|my\s+)?(?:pc|computer|system|laptop)\s+to\s+sleep|pc\s+sleep|computer\s+sleep)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "sleep"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "sleep"}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("log off", "sign out", "sign off")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "logoff"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "logoff"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^(?:log\s*off|sign\s*out|sign\s*off)(?:\s+(?:the\s+|my\s+)?(?:pc|computer|system|windows))?$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "logoff"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "logoff"}, res)
+            return (res.message, "computer_control", res)
 
     # ── 2. AUDIO & VOLUME CONTROL ───────────────────────────────────────────────
-    vol_num_match = re.search(r"(?:volume|sound)\s+(?:to\s+)?(\d{1,3})", clean)
-    if vol_num_match:
-        val = int(vol_num_match.group(1))
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "set_volume", "value": val})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "set_volume", "value": val}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("volume up", "increase volume", "raise volume", "louder")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "volume_up"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "volume_up"}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("volume down", "decrease volume", "lower volume", "quieter")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "volume_down"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "volume_down"}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("what is the volume", "current volume", "get volume", "check volume")):
+    if re.match(r"^(?:what(?:'s|\s+is)\s+the\s+volume|current\s+volume|get\s+volume|check\s+volume)$", clean):
         res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "get_volume"})
         if tool_cb:
             tool_cb("computer_control", {"command": "get_volume"}, res)
         return (res.message, "computer_control", res)
 
-    if "unmute" in clean:
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "unmute"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "unmute"}, res)
-        return (res.message, "computer_control", res)
+    if not negated and not question:
+        vol_num_match = re.match(r"^(?:set\s+)?(?:the\s+)?(?:volume|sound)\s+(?:to\s+)?(\d{1,3})\s*%?$", clean)
+        if vol_num_match:
+            val = max(0, min(100, int(vol_num_match.group(1))))
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "set_volume", "value": val})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "set_volume", "value": val}, res)
+            return (res.message, "computer_control", res)
 
-    if "mute" in clean:
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "mute"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "mute"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^(?:volume\s+up|increase\s+(?:the\s+)?volume|raise\s+(?:the\s+)?volume|turn\s+(?:up\s+(?:the\s+)?volume|(?:the\s+)?volume\s+up)|louder)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "volume_up"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "volume_up"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.match(r"^(?:volume\s+down|decrease\s+(?:the\s+)?volume|lower\s+(?:the\s+)?volume|turn\s+(?:down\s+(?:the\s+)?volume|(?:the\s+)?volume\s+down)|quieter)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "volume_down"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "volume_down"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.search(r"^(?:unmute)(?:\s+(?:the\s+)?(?:audio|sound|volume|speakers?|pc|system))?$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "unmute"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "unmute"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.search(r"^(?:\bmute\b)(?:\s+(?:the\s+)?(?:audio|sound|volume|speakers?|pc|system))?$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "mute"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "mute"}, res)
+            return (res.message, "computer_control", res)
 
     # ── 3. DISPLAY BRIGHTNESS ───────────────────────────────────────────────────
-    bright_match = re.search(r"brightness\s+(?:to\s+)?(\d{1,3})", clean)
-    if bright_match:
-        val = int(bright_match.group(1))
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "set_brightness", "value": val})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "set_brightness", "value": val}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("what is the brightness", "current brightness", "check brightness")):
+    if re.match(r"^(?:what(?:'s|\s+is)\s+the\s+brightness|current\s+brightness|check\s+brightness|get\s+brightness)$", clean):
         res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "get_brightness"})
         if tool_cb:
             tool_cb("computer_control", {"command": "get_brightness"}, res)
         return (res.message, "computer_control", res)
 
-    # ── 4. SCREENSHOTS & DESKTOP WINDOWS ────────────────────────────────────────
-    if any(p in clean for p in ("screenshot", "take a screenshot", "take screenshot", "capture screen", "capture desktop")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "take_screenshot"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "take_screenshot"}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("minimize all", "show desktop", "hide all windows")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "minimize_all"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "minimize_all"}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("restore windows", "unminimize", "show windows")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "restore_windows"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "restore_windows"}, res)
-        return (res.message, "computer_control", res)
-
-    if any(p in clean for p in ("empty recycle bin", "empty trash", "clean trash", "clear recycle bin")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "empty_recycle_bin"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "empty_recycle_bin"}, res)
-        return (res.message, "computer_control", res)
-
-    # ── 5. MEDIA CONTROLS & SONG PLAYBACK ───────────────────────────────────────
-    if any(p in clean for p in ("play music", "pause music", "media play", "media pause", "toggle music")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_play_pause"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "media_play_pause"}, res)
-        return (res.message, "computer_control", res)
-
-    play_song_match = re.search(r"^(?:play|bajao)(?:\s+(?:the\s+)?(?:song|music|video|track))?\s+(.+)$", clean)
-    if play_song_match:
-        song_query = play_song_match.group(1).strip()
-        if song_query and song_query not in ("music", "pause", "next", "previous"):
-            res = GLOBAL_REGISTRY.execute_tool("media_player", {"action": "youtube", "query": song_query})
+    if not negated and not question:
+        bright_match = re.match(r"^(?:set\s+)?(?:the\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?$", clean)
+        if bright_match:
+            val = max(0, min(100, int(bright_match.group(1))))
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "set_brightness", "value": val})
             if tool_cb:
-                tool_cb("media_player", {"action": "youtube", "query": song_query}, res)
-            return (res.message, "media_player", res)
+                tool_cb("computer_control", {"command": "set_brightness", "value": val}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("next song", "next track", "skip song")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_next"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "media_next"}, res)
-        return (res.message, "computer_control", res)
+        # ── 4. SCREENSHOTS, WEBCAM SNAPSHOT, BRIEFINGS & DESKTOP WINDOWS ────────
+        if re.match(r"^(?:(?:take|capture|grab)\s+(?:a\s+|my\s+)?(?:screen\s*shot|screen|desktop)|screenshot)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "take_screenshot"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "take_screenshot"}, res)
+            return (res.message, "computer_control", res)
 
-    if any(p in clean for p in ("previous song", "previous track", "last song")):
-        res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_prev"})
-        if tool_cb:
-            tool_cb("computer_control", {"command": "media_prev"}, res)
-        return (res.message, "computer_control", res)
+        if re.match(r"^(?:(?:take|capture|snap)\s+(?:an?\s+)?(?:optical\s+)?(?:webcam|camera)\s+(?:snapshot|photo|pic|picture)|(?:webcam|camera)\s+snapshot)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool(
+                "screen_vision",
+                {"source": "camera", "question": "Describe what you see in this webcam snapshot."},
+            )
+            if tool_cb:
+                tool_cb("screen_vision", {"source": "camera"}, res)
+            return (res.message, "screen_vision", res)
 
-    # ── 6. TIME & DATE ──────────────────────────────────────────────────────────
-    if any(p in clean for p in ("what time is it", "current time", "tell me the time", "what is the time", "time right now")):
+        if re.match(r"^(?:(?:generate|run|give\s+me|start|do)\s+(?:the\s+|my\s+)?)?(?:executive\s+|daily\s+)?morning\s+briefing$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("routines", {"routine_type": "morning_briefing"})
+            if tool_cb:
+                tool_cb("routines", {"routine_type": "morning_briefing"}, res)
+            return (res.message, "routines", res)
+
+        if re.match(r"^(?:minimize\s+all(?:\s+windows)?|show\s+(?:the\s+)?desktop|hide\s+all\s+windows)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "minimize_all"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "minimize_all"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.match(r"^(?:restore\s+(?:all\s+)?windows|unminimize(?:\s+windows)?|show\s+(?:all\s+)?windows)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "restore_windows"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "restore_windows"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.match(r"^(?:empty|clean|clear)\s+(?:the\s+)?(?:recycle\s+bin|trash)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "empty_recycle_bin"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "empty_recycle_bin"}, res)
+            return (res.message, "computer_control", res)
+
+        # ── 5. MEDIA CONTROLS & SONG PLAYBACK ───────────────────────────────────
+        if re.match(r"^(?:play\s+music|pause\s+music|media\s+play|media\s+pause|toggle\s+music)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_play_pause"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "media_play_pause"}, res)
+            return (res.message, "computer_control", res)
+
+        play_song_match = re.match(
+            r"^(?:play\s+(?:the\s+)?(?:song|music|video|track)\s+(.+)|play\s+(.+?)\s+on\s+youtube|bajao\s+(.+))$",
+            clean,
+        )
+        if play_song_match:
+            song_query = next((g.strip() for g in play_song_match.groups() if g), "")
+            vague_refs = {
+                "music", "pause", "next", "previous", "this", "that", "it",
+                "this song", "that song", "this track", "this video", "this one",
+                "ye", "yeh", "ye gana", "yeh gana", "gaana", "gana", "song",
+                "something", "anything", "some music", "a song",
+            }
+            if song_query and song_query not in vague_refs:
+                res = GLOBAL_REGISTRY.execute_tool("media_player", {"action": "youtube", "query": song_query})
+                if tool_cb:
+                    tool_cb("media_player", {"action": "youtube", "query": song_query}, res)
+                return (res.message, "media_player", res)
+
+        if re.match(r"^(?:next\s+song|next\s+track|skip\s+(?:this\s+)?song)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_next"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "media_next"}, res)
+            return (res.message, "computer_control", res)
+
+        if re.match(r"^(?:previous\s+song|previous\s+track|last\s+song)$", clean):
+            res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "media_prev"})
+            if tool_cb:
+                tool_cb("computer_control", {"command": "media_prev"}, res)
+            return (res.message, "computer_control", res)
+
+    # ── 6. TIME & DATE (anchored so "time in Tokyo" / "date of birth" go to LLM) ─
+    if re.match(r"^(?:what(?:'s|\s+is)\s+the\s+time(?:\s+right\s+now)?|what\s+time\s+is\s+it(?:\s+right\s+now)?|current\s+time|tell\s+me\s+the\s+time)$", clean):
         time_str = datetime.now().strftime("%I:%M %p").lstrip("0")
         msg = f"It's {time_str}, {user_name}."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "system_time", res)
 
-    if any(p in clean for p in ("what is the date", "today's date", "what day is today", "what date is today")):
+    if re.match(r"^(?:what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?date|today'?s\s+date|what\s+day\s+is\s+today|what\s+date\s+is\s+today)$", clean):
         date_str = datetime.now().strftime("%A, %B %d")
         msg = f"Today's {date_str}, {user_name}."
         res = ToolExecutionResult(status="done", message=msg)
         return (msg, "system_date", res)
 
-    # ── 6b. LIVE WEATHER ────────────────────────────────────────────────────────
-    weather_match = re.search(r"(?:weather|temperature|forecast)(?:\s+(?:in|of|for|at))?\s*([a-zA-Z\s]*)$", clean)
-    if weather_match and any(w in clean for w in ("weather", "temperature", "forecast")):
-        city = weather_match.group(1).strip()
-        city = re.sub(r"\b(?:today|now|right now|currently|please)\b", "", city).strip()
+    # ── 6b. LIVE WEATHER (avoid "temperature of water" physics questions) ───────
+    weather_match = re.match(
+        r"^(?:what(?:'s|\s+is)\s+the\s+)?(?:(?:weather|forecast)(?:\s+(?:like\s+)?(?:in|of|for|at)\s+([a-zA-Z\s]+))?|temperature\s+(?:in|at)\s+([a-zA-Z\s]+)|temperature\s+(?:outside|today|now|right\s+now))(?:\s+(?:today|now|right\s+now|currently|please))?$",
+        clean,
+    )
+    if weather_match:
+        city = (weather_match.group(1) or weather_match.group(2) or "").strip()
+        city = re.sub(r"\b(?:today|now|right now|currently|please|outside)\b", "", city).strip()
         res = GLOBAL_REGISTRY.execute_tool("weather_report", {"city": city})
         if tool_cb:
             tool_cb("weather_report", {"city": city}, res)
@@ -266,127 +355,178 @@ def try_handle_local_command(
         "see my screen", "see the screen", "look at my screen", "look at the screen",
         "read my screen", "read the screen", "describe my screen", "describe the screen",
         "check my screen", "scan screen", "capture and inspect"
-    )):
+    )) and not negated:
         res = GLOBAL_REGISTRY.execute_tool("screen_vision", {"source": "screen", "question": clean})
         if tool_cb:
             tool_cb("screen_vision", {"source": "screen"}, res)
         return (res.message, "screen_vision", res)
 
-    if clean in ("scroll down", "scroll up", "page down", "page up"):
-        amt = 500 if "up" in clean else -500
-        res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": "scroll", "amount": amt})
-        if tool_cb:
-            tool_cb("screen_interact", {"action": "scroll", "amount": amt}, res)
-        return (res.message, "screen_interact", res)
+    if not negated and not question:
+        if clean in ("scroll down", "scroll up", "page down", "page up"):
+            amt = 500 if "up" in clean else -500
+            res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": "scroll", "amount": amt})
+            if tool_cb:
+                tool_cb("screen_interact", {"action": "scroll", "amount": amt}, res)
+            return (res.message, "screen_interact", res)
 
-    click_match = re.search(r"^(double\s+click|right\s+click|click)(?:\s+on)?\s+(.+)$", clean)
-    if click_match:
-        act_raw = click_match.group(1).replace(" ", "_")
-        target = click_match.group(2).strip()
-        res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": act_raw, "target": target})
-        if tool_cb:
-            tool_cb("screen_interact", {"action": act_raw, "target": target}, res)
-        return (res.message, "screen_interact", res)
+        click_match = re.match(r"^(double\s+click|right\s+click|click)(?:\s+on)?\s+(.+)$", clean)
+        if click_match:
+            act_raw = click_match.group(1).replace(" ", "_")
+            target = click_match.group(2).strip()
+            res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": act_raw, "target": target})
+            if tool_cb:
+                tool_cb("screen_interact", {"action": act_raw, "target": target}, res)
+            return (res.message, "screen_interact", res)
+
+        # ── 6d. INSTANT SCREEN DOUBT & SNIP-REGION EXPLAINER ────────────────────
+        snip_triggers = (
+            "snip and explain", "snip & explain", "snip explain", "snip screen", "snip this",
+            "snip mode", "snip samjha", "snip samjhao", "snip karke", "snip karo", "snip kar",
+            "take a snip", "crop karke", "crop screen", "crop and explain",
+            "select screen", "select a part", "select part", "select region", "pick region",
+            "explain selection", "explain selected part", "explain this part",
+            "yeh part samjha", "ye part samjha", "screen ka part samjha", "ye hissa samjha",
+            "yeh hissa samjha", "select karke", "area select", "region explain",
+        )
+        if clean in ("snip", "instant snip", "crop") or any(p in clean for p in snip_triggers):
+            from core.engine import GLOBAL_ENGINE
+            if GLOBAL_ENGINE.request_snip(clean):
+                msg = "Drag over the part you want me to explain — press Escape or right-click to cancel."
+                res = ToolExecutionResult(status="done", message=msg, data={"action": "snip_opened"})
+                if tool_cb:
+                    tool_cb("study_explain", {"mode": "snip"}, res)
+                return (msg, "study_explain", res)
+            res = GLOBAL_REGISTRY.execute_tool("study_explain", {"question": clean})
+            if tool_cb:
+                tool_cb("study_explain", {"mode": "screen_fallback"}, res)
+            return (res.message, "study_explain", res)
+
+        explain_exact = (
+            "explain this", "explain that", "yeh samjha", "ye samjha", "yeh samjhao", "ye samjhao",
+            "ise samjha", "isko samjha", "solve this", "yeh solve karo", "ye solve karo", "math solve karo",
+        )
+        explain_substr = (
+            "explain my screen", "explain screen", "explain this screen", "explain the screen",
+            "explain what is on my screen", "explain whats on my screen",
+            "screen samjha", "screen samjhao", "doubt samjha", "doubt samjhao",
+            "is doubt ko samjha", "solve on screen", "solve my screen", "solve the screen",
+            "study explain", "screen doubt", "explain doubt",
+        )
+        has_inline_eq = bool(re.search(r"[=+\-*/^]", clean))
+        if (not has_inline_eq) and (clean in explain_exact or any(p in clean for p in explain_substr)):
+            res = GLOBAL_REGISTRY.execute_tool("study_explain", {"question": clean})
+            if tool_cb:
+                tool_cb("study_explain", {"mode": "screen"}, res)
+            return (res.message, "study_explain", res)
 
     # ── 7. HARDWARE TELEMETRY ───────────────────────────────────────────────────
-    if any(p in clean for p in ("system status", "telemetry", "hardware status", "how much ram", "cpu load", "check battery", "diagnostics")):
+    if any(p in clean for p in ("system status", "telemetry", "hardware status", "how much ram", "cpu load", "check battery", "diagnostics", "hardware diagnostic")) and not negated:
         res = GLOBAL_REGISTRY.execute_tool("system_telemetry", {})
         if tool_cb:
             tool_cb("system_telemetry", {}, res)
         return (res.message, "system_telemetry", res)
 
     # ── 8. FILE MANAGEMENT (Locate, Open, Reveal, Read) ─────────────────────────
-    locate_match = re.search(r"(?:locate|find|search for|where is)\s+(?:the\s+)?(?:file\s+|document\s+)?(.+)", clean)
-    if locate_match:
-        target_name = locate_match.group(1).strip()
-        # Avoid false positives with web search
-        if not any(w in target_name for w in ("on the web", "online", "google", "youtube", "weather", "news")):
-            res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "locate", "query": target_name})
-            if tool_cb:
-                tool_cb("file_commander", {"action": "locate", "query": target_name}, res)
-            return (res.message, "file_commander", res)
+    if not negated:
+        locate_match = re.match(
+            r"^(?:locate|find|search\s+for|where\s+is)\s+(?:the\s+|my\s+)?(file|document|pdf|folder)?\s*(.+)$",
+            clean,
+        )
+        if locate_match:
+            explicit_kind = bool(locate_match.group(1))
+            target_name = locate_match.group(2).strip()
+            has_ext = bool(_FILE_EXT_RE.search(target_name))
+            # Avoid false positives like "where is Paris" or web search queries
+            if (explicit_kind or has_ext) and not any(w in target_name for w in ("on the web", "online", "google", "youtube", "weather", "news")):
+                res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "locate", "query": target_name})
+                if tool_cb:
+                    tool_cb("file_commander", {"action": "locate", "query": target_name}, res)
+                return (res.message, "file_commander", res)
 
-    open_file_match = re.search(r"(?:open file|open document|open pdf)\s+(.+)", clean)
-    if open_file_match:
-        target_name = open_file_match.group(1).strip()
-        res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "open", "query": target_name})
-        if tool_cb:
-            tool_cb("file_commander", {"action": "open", "query": target_name}, res)
-        return (res.message, "file_commander", res)
+        if not question:
+            open_file_match = re.match(r"^(?:open\s+file|open\s+document|open\s+pdf)\s+(.+)$", clean)
+            if open_file_match:
+                target_name = open_file_match.group(1).strip()
+                res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "open", "query": target_name})
+                if tool_cb:
+                    tool_cb("file_commander", {"action": "open", "query": target_name}, res)
+                return (res.message, "file_commander", res)
 
-    reveal_match = re.search(r"(?:reveal file|show file in explorer|show in explorer)\s+(.+)", clean)
-    if reveal_match:
-        target_name = reveal_match.group(1).strip()
-        res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "reveal", "query": target_name})
-        if tool_cb:
-            tool_cb("file_commander", {"action": "reveal", "query": target_name}, res)
-        return (res.message, "file_commander", res)
+            reveal_match = re.match(r"^(?:reveal\s+file|show\s+file\s+in\s+explorer|show\s+in\s+explorer)\s+(.+)$", clean)
+            if reveal_match:
+                target_name = reveal_match.group(1).strip()
+                res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "reveal", "query": target_name})
+                if tool_cb:
+                    tool_cb("file_commander", {"action": "reveal", "query": target_name}, res)
+                return (res.message, "file_commander", res)
 
-    read_file_match = re.search(r"(?:read file|read document)\s+(.+)", clean)
-    if read_file_match:
-        target_name = read_file_match.group(1).strip()
-        res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "read", "query": target_name})
-        if tool_cb:
-            tool_cb("file_commander", {"action": "read", "query": target_name}, res)
-        return (res.message, "file_commander", res)
+            read_file_match = re.match(r"^(?:read\s+file|read\s+document)\s+(.+)$", clean)
+            if read_file_match:
+                target_name = read_file_match.group(1).strip()
+                res = GLOBAL_REGISTRY.execute_tool("file_commander", {"action": "read", "query": target_name})
+                if tool_cb:
+                    tool_cb("file_commander", {"action": "read", "query": target_name}, res)
+                return (res.message, "file_commander", res)
 
-    # ── 9. APPLICATIONS (Launch & Close) ────────────────────────────────────────
-    open_app_match = re.search(r"^(?:open|launch|start|run)(?:\s+up)?(?:\s+(?:the|an|app))?\s+([a-zA-Z0-9_\-\s\.]+)$", clean)
-    if open_app_match:
-        app_name = open_app_match.group(1).strip()
-        if app_name not in (
-            "file", "document", "pdf", "camera", "screen", "desktop",
-            "gesture", "gestures", "hand gesture", "hand gestures",
-            "screenshot", "weather", "song", "music", "video"
-        ):
-            res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "open", "app_name": app_name})
-            if tool_cb:
-                tool_cb("app_launcher", {"action": "open", "app_name": app_name}, res)
-            return (res.message, "app_launcher", res)
+            # ── 9. APPLICATIONS (Launch & Close via app_launcher) ───────────────
+            open_app_match = re.match(r"^(?:open|launch|start|run)(?:\s+up)?(?:\s+(?:the|an|app))?\s+([a-zA-Z0-9_\-\s\.]+)$", clean)
+            if open_app_match:
+                app_name = open_app_match.group(1).strip()
+                if app_name not in (
+                    "file", "document", "pdf", "camera", "screen", "desktop",
+                    "gesture", "gestures", "hand gesture", "hand gestures",
+                    "screenshot", "weather", "song", "music", "video",
+                    "diagnostics", "diagnostic", "morning briefing", "briefing",
+                ):
+                    res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "open", "app_name": app_name})
+                    if tool_cb:
+                        tool_cb("app_launcher", {"action": "open", "app_name": app_name}, res)
+                    return (res.message, "app_launcher", res)
 
-    close_app_match = re.search(r"^(?:close|quit|kill|terminate|exit)\s+(?:the\s+)?([a-zA-Z0-9_\-\s\.]+)$", clean)
-    if close_app_match:
-        app_name = close_app_match.group(1).strip()
-        if app_name not in ("gesture", "gestures", "hand gesture"):
-            res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "close", "app_name": app_name})
-            if tool_cb:
-                tool_cb("app_launcher", {"action": "close", "app_name": app_name}, res)
-            return (res.message, "app_launcher", res)
+            close_app_match = re.match(r"^(?:close|quit|kill|terminate|exit)\s+(?:the\s+)?([a-zA-Z0-9_\-\s\.]+)$", clean)
+            if close_app_match:
+                app_name = close_app_match.group(1).strip()
+                if app_name not in ("gesture", "gestures", "hand gesture"):
+                    res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "close", "app_name": app_name})
+                    if tool_cb:
+                        tool_cb("app_launcher", {"action": "close", "app_name": app_name}, res)
+                    return (res.message, "app_launcher", res)
 
-    if any(p in clean for p in ("list running apps", "running tasks", "running processes")):
-        res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "list_running", "app_name": ""})
-        if tool_cb:
-            tool_cb("app_launcher", {"action": "list_running"}, res)
-        return (res.message, "app_launcher", res)
+            if re.match(r"^(?:list\s+running\s+apps|running\s+tasks|running\s+processes|show\s+running\s+apps)$", clean):
+                res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "list_running", "app_name": ""})
+                if tool_cb:
+                    tool_cb("app_launcher", {"action": "list_running"}, res)
+                return (res.message, "app_launcher", res)
 
     # ── 10. AI HAND GESTURE WORKSTATION ─────────────────────────────────────────
-    if any(p in clean for p in (
-        "activate hand gesture", "start hand gesture", "turn on hand gesture",
-        "enable hand gesture", "launch hand gesture", "hand gesture mode",
-        "activate hand gestures", "start hand gestures", "enable hand gestures",
-        "activate gesture", "activate gestures", "turn on gestures"
-    )):
-        res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "activate"})
-        if tool_cb:
-            tool_cb("hand_gesture", {"action": "activate"}, res)
-        return (res.message, "hand_gesture", res)
+    if not negated and not question:
+        if any(p in clean for p in (
+            "activate hand gesture", "start hand gesture", "turn on hand gesture",
+            "enable hand gesture", "launch hand gesture", "hand gesture mode",
+            "activate hand gestures", "start hand gestures", "enable hand gestures",
+            "activate gesture", "activate gestures", "turn on gestures"
+        )):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "activate"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "activate"}, res)
+            return (res.message, "hand_gesture", res)
 
-    if any(p in clean for p in (
-        "stop hand gesture", "deactivate hand gesture", "turn off hand gesture",
-        "disable hand gesture", "close hand gesture", "stop hand gestures",
-        "deactivate hand gestures", "disable hand gestures", "stop gesture",
-        "stop gestures", "deactivate gestures"
-    )):
-        res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "deactivate"})
-        if tool_cb:
-            tool_cb("hand_gesture", {"action": "deactivate"}, res)
-        return (res.message, "hand_gesture", res)
+        if any(p in clean for p in (
+            "stop hand gesture", "deactivate hand gesture", "turn off hand gesture",
+            "disable hand gesture", "close hand gesture", "stop hand gestures",
+            "deactivate hand gestures", "disable hand gestures", "stop gesture",
+            "stop gestures", "deactivate gestures"
+        )):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "deactivate"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "deactivate"}, res)
+            return (res.message, "hand_gesture", res)
 
-    if any(p in clean for p in ("toggle hand gesture", "switch hand gesture")):
-        res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "toggle"})
-        if tool_cb:
-            tool_cb("hand_gesture", {"action": "toggle"}, res)
-        return (res.message, "hand_gesture", res)
+        if any(p in clean for p in ("toggle hand gesture", "switch hand gesture")):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "toggle"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "toggle"}, res)
+            return (res.message, "hand_gesture", res)
 
     if any(p in clean for p in ("hand gesture status", "is hand gesture running", "is hand gesture active")):
         res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "status"})
@@ -395,7 +535,6 @@ def try_handle_local_command(
         return (res.message, "hand_gesture", res)
 
     # ── 11. PERSISTENT NEURAL MEMORY ────────────────────────────────────────────
-    # Inquire about memory first: "what do you remember about me", "what are my memories", "show memories"
     if any(p in clean for p in ("what do you remember", "what are my memories", "list my memories", "show my memories", "what is in your memory", "recall my memories", "what do you know about me")):
         facts = GLOBAL_MEMORY.get_all_facts()
         if facts:
@@ -407,7 +546,7 @@ def try_handle_local_command(
         return (msg, "memory_manager", res)
 
     # Specific recall: "what is my favorite game", "what is my preferred editor"
-    what_my_match = re.search(r"what\s+is\s+my\s+([a-zA-Z0-9_\s]+)", clean)
+    what_my_match = re.match(r"^what(?:'s|\s+is)\s+my\s+([a-zA-Z0-9_\s]+)$", clean)
     if what_my_match:
         item_query = what_my_match.group(1).strip()
         results = GLOBAL_MEMORY.recall(item_query)
@@ -416,44 +555,54 @@ def try_handle_local_command(
             res = ToolExecutionResult(status="done", message=msg, data={"results": results})
             return (msg, "memory_manager", res)
 
-    # Remember key-value: "remember my favorite game is GTA V", "remember my car is tesla"
-    rem_kv_match = re.search(r"^(?:please\s+)?remember\s+(?:that\s+)?my\s+([a-zA-Z0-9_\s]+?)\s+(?:is|to\s+be)\s+(.+)", clean)
-    if rem_kv_match:
-        key = rem_kv_match.group(1).strip()
-        val = rem_kv_match.group(2).strip()
-        GLOBAL_MEMORY.remember(key, val)
-        msg = f"Got it, {user_name}—I'll remember your {key} is {val}."
-        res = ToolExecutionResult(status="done", message=msg, data={"key": key, "value": val})
-        return (msg, "memory_manager", res)
+    if not negated and not low.rstrip().endswith("?"):
+        # Remember key-value: "remember my favorite game is GTA V", "remember my car is tesla"
+        rem_kv_match = re.match(r"^remember\s+(?:that\s+)?my\s+([a-zA-Z0-9_\s]+?)\s+(?:is|to\s+be)\s+(.+)$", clean_raw, flags=re.IGNORECASE)
+        if rem_kv_match:
+            key = rem_kv_match.group(1).strip().lower()
+            val = rem_kv_match.group(2).strip().rstrip(".")
+            if key and val and not re.search(r"\b(?:what|where|who|why|when|how)\b", val, re.IGNORECASE):
+                GLOBAL_MEMORY.remember(key, val)
+                msg = f"Got it, {user_name}—I'll remember your {key} is {val}."
+                res = ToolExecutionResult(status="done", message=msg, data={"key": key, "value": val})
+                return (msg, "memory_manager", res)
 
-    # Remember general fact: "remember that I need to call Alex tomorrow", "remember to submit project"
-    rem_fact_match = re.search(r"^(?:please\s+)?remember\s+(?:that\s+)?(.+)", clean)
-    if rem_fact_match:
-        fact = rem_fact_match.group(1).strip()
-        if fact and not any(w in fact for w in ("what", "where", "who", "why")):
-            GLOBAL_MEMORY.add_fact(fact)
-            msg = f"Locked into memory, {user_name}: '{fact}'."
-            res = ToolExecutionResult(status="done", message=msg, data={"fact": fact})
-            return (msg, "memory_manager", res)
+        # Remember general fact: "remember that I need to call Alex tomorrow" (skip "remember me", questions)
+        rem_fact_match = re.match(r"^remember\s+(?:that\s+)?(.+)$", clean_raw, flags=re.IGNORECASE)
+        if rem_fact_match:
+            fact = rem_fact_match.group(1).strip().rstrip(".")
+            fact_low = fact.lower()
+            trivial_targets = {"me", "us", "this", "that", "it", "you", "him", "her", "them"}
+            if (
+                fact
+                and fact_low not in trivial_targets
+                and len(fact.split()) >= 2
+                and not re.search(r"\b(?:what|where|who|why|when|how)\b", fact_low)
+            ):
+                GLOBAL_MEMORY.add_fact(fact)
+                msg = f"Locked into memory, {user_name}: '{fact}'."
+                res = ToolExecutionResult(status="done", message=msg, data={"fact": fact})
+                return (msg, "memory_manager", res)
 
     # ── 12. VOICE SYNTHESIS SETTINGS ────────────────────────────────────────────
-    change_voice_match = re.search(r"(?:change|switch|set)\s+voice\s+(?:to\s+)?([a-zA-Z0-9_\s]+)", clean)
-    if change_voice_match:
-        v_target = change_voice_match.group(1).strip().lower().replace(" ", "_")
-        from core.voice_engine import GLOBAL_VOICE
-        if v_target in GLOBAL_VOICE.ALT_VOICES:
-            resolved_voice = GLOBAL_VOICE.ALT_VOICES[v_target]
-            GLOBAL_VOICE.set_voice(resolved_voice)
-            msg = f"Switched over to {v_target.replace('_', ' ').title()}, {user_name}! Feel more like a friend now?"
-            res = ToolExecutionResult(status="done", message=msg, data={"voice": resolved_voice, "alias": v_target})
-            return (msg, "voice_control", res)
-        else:
-            for k, v in GLOBAL_VOICE.ALT_VOICES.items():
-                if v_target in k:
-                    GLOBAL_VOICE.set_voice(v)
-                    msg = f"Switched over to {k.replace('_', ' ').title()}, {user_name}! Feel better?"
-                    res = ToolExecutionResult(status="done", message=msg, data={"voice": v, "alias": k})
-                    return (msg, "voice_control", res)
+    if not negated and not question:
+        change_voice_match = re.match(r"^(?:change|switch|set)\s+(?:your\s+|the\s+)?voice\s+(?:to\s+)?([a-zA-Z0-9_\s]+)$", clean)
+        if change_voice_match:
+            v_target = change_voice_match.group(1).strip().lower().replace(" ", "_")
+            from core.voice_engine import GLOBAL_VOICE
+            if v_target in GLOBAL_VOICE.ALT_VOICES:
+                resolved_voice = GLOBAL_VOICE.ALT_VOICES[v_target]
+                GLOBAL_VOICE.set_voice(resolved_voice)
+                msg = f"Switched over to {v_target.replace('_', ' ').title()}, {user_name}! Feel more like a friend now?"
+                res = ToolExecutionResult(status="done", message=msg, data={"voice": resolved_voice, "alias": v_target})
+                return (msg, "voice_control", res)
+            if len(v_target) >= 3:
+                for k, v in GLOBAL_VOICE.ALT_VOICES.items():
+                    if v_target in k.split("_") or k.startswith(v_target):
+                        GLOBAL_VOICE.set_voice(v)
+                        msg = f"Switched over to {k.replace('_', ' ').title()}, {user_name}! Feel better?"
+                        res = ToolExecutionResult(status="done", message=msg, data={"voice": v, "alias": k})
+                        return (msg, "voice_control", res)
 
     if any(p in clean for p in ("list voices", "available voices", "show voices")):
         from core.voice_engine import GLOBAL_VOICE
@@ -463,7 +612,7 @@ def try_handle_local_command(
         return (msg, "voice_control", res)
 
     # ── 13. DESKTOP SHORTCUT CREATOR ────────────────────────────────────────────
-    if any(p in clean for p in ("create desktop shortcut", "add desktop shortcut", "make desktop shortcut", "create shortcut", "pin to desktop")):
+    if not negated and not question and any(p in clean for p in ("create desktop shortcut", "add desktop shortcut", "make desktop shortcut", "create shortcut", "pin to desktop")):
         from create_shortcut import create_desktop_shortcut
         ok, msg = create_desktop_shortcut()
         if ok:
@@ -478,30 +627,30 @@ def try_handle_local_command(
         from actions.notifications import has_pending_reply
         if has_pending_reply():
             if clean in (
-                "yes", "yes send", "yes send it", "send it", "send reply", "send the reply",
-                "confirm", "confirm send", "go ahead", "do it", "haan", "haan bhej do", "bhej do", "kar do"
+                "yes send", "yes send it", "send it", "send reply", "send the reply",
+                "confirm send", "haan bhej do", "bhej do",
             ):
-                res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "send_reply", "_human_confirmed": True})
+                res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "send_reply"})
                 if tool_cb:
                     tool_cb("notifications", {"action": "send_reply"}, res)
                 return (res.message, "notifications", res)
-            if clean in ("no", "cancel", "cancel reply", "dont send", "don't send", "mat bhejo", "nahi", "abort"):
+            if clean in ("cancel reply", "dont send", "don't send", "mat bhejo", "cancel send"):
                 res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "cancel_reply"})
                 if tool_cb:
                     tool_cb("notifications", {"action": "cancel_reply"}, res)
                 return (res.message, "notifications", res)
-            re_edit = re.search(r"^(?:change\s+(?:it|reply)\s+to|edit\s+reply\s+to|instead\s+(?:write|say))\s+(.+)", clean)
+            re_edit = re.match(r"^(?:change\s+(?:it|reply)\s+to|edit\s+reply\s+to|instead\s+(?:write|say))\s+(.+)$", clean_raw, flags=re.IGNORECASE)
             if re_edit:
                 res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "draft_reply", "reply_instruction": re_edit.group(1).strip()})
                 if tool_cb:
                     tool_cb("notifications", {"action": "draft_reply"}, res)
                 return (res.message, "notifications", res)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[LocalCommander] Pending reply check notice: {exc}")
 
     want_otp = any(w in clean for w in ("with otp", "include otp", "read otp", "tell otp", "otp batao"))
 
-    if any(p in clean for p in ("mark notifications read", "clear notifications", "clear my notifications", "notifications clear")):
+    if not negated and any(p in clean for p in ("mark notifications read", "clear notifications", "clear my notifications", "notifications clear")):
         res = GLOBAL_REGISTRY.execute_tool("notifications", {"action": "mark_read"})
         if tool_cb:
             tool_cb("notifications", {"action": "mark_read"}, res)
@@ -547,23 +696,23 @@ def try_handle_local_command(
 
     # Smart Reply draft: "reply to Rahul (on WhatsApp) saying I am in a meeting", "Rahul ko reply karo ..."
     reply_match = (
-        re.search(r"^(?:smart\s+|intelligent\s+)?reply\s+(?:to\s+)?([a-zA-Z0-9_.@\s]+?)(?:\s+on\s+(whatsapp|instagram|insta|telegram|discord|email|gmail|outlook))?(?:\s+(?:saying|that|with)\s+(.+))?$", clean)
-        or re.search(r"^([a-zA-Z0-9_.@\s]+?)\s+ko\s+(?:smart\s+)?reply\s+(?:karo|do|de\s+do|bhejo)(?:\s+(?:ki\s+)?(.+))?$", clean)
+        re.match(r"^(?:smart\s+|intelligent\s+)?reply\s+(?:to\s+)?([a-zA-Z0-9_.@\s]+?)(?:\s+on\s+(whatsapp|instagram|insta|telegram|discord|email|gmail|outlook))?(?:\s+(?:saying|that|with)\s+(.+))?$", clean_raw, flags=re.IGNORECASE)
+        or re.match(r"^([a-zA-Z0-9_.@\s]+?)\s+ko\s+(?:smart\s+)?reply\s+(?:karo|do|de\s+do|bhejo)(?:\s+(?:ki\s+)?(.+))?$", clean_raw, flags=re.IGNORECASE)
     )
-    if reply_match:
+    if reply_match and not negated:
         rec = (reply_match.group(1) or "").strip()
         if reply_match.re.groups >= 3:
-            app_h = (reply_match.group(2) or "").strip()
+            app_h = (reply_match.group(2) or "").strip().lower()
             inst = (reply_match.group(3) or "").strip()
         else:
             app_h = ""
             inst = (reply_match.group(2) or "").strip()
         if app_h == "insta":
             app_h = "instagram"
-        if rec in ("last message", "latest notification", "this message", "notification"):
+        if rec.lower() in ("last message", "latest notification", "this message", "notification"):
             rec = ""
-        elif rec and "@" not in rec:
-            rec = rec.title()
+        else:
+            rec = _display_name_case(rec)
         res = GLOBAL_REGISTRY.execute_tool(
             "notifications",
             {"action": "draft_reply", "recipient": rec, "app_name": app_h, "reply_instruction": inst},

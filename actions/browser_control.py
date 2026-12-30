@@ -6,37 +6,20 @@ import concurrent.futures
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
+import urllib.parse
 import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from core import appidentity, outcome
+from config import get_desktop_dir
+from core import appidentity, outcome, safe_http
 
-# Importing playwright cost 198 ms at every launch, paid by action discovery
-# whether or not a browser was ever opened. It is the second-largest import in
-# the project after pyautogui, and together the two were 78% of all module
-# import time on the boot path.
-#
-# WHY THIS STILL RAISES WHEN PLAYWRIGHT IS MISSING
-#     The eager import had a second job nobody wrote down: when playwright was
-#     absent this module failed to load, action_loader dropped it, and the model
-#     was never offered a browser tool it could not serve. Deferring the import
-#     without keeping that would declare `browser_control` on a machine that
-#     cannot run it — the model would call it, get an exception, and describe a
-#     page it never opened. Exactly the failure mode this project spent Mark LVI
-#     removing from local engines.
-#
-#     So the check stays at module scope and still stops the module loading; it
-#     just asks find_spec instead of executing the package. 1 ms instead of 198,
-#     same outcome, and a sentence that says what to install.
-if importlib.util.find_spec("playwright") is None:      # pragma: no cover
-    raise ImportError(
-        "browser_control needs playwright, which is not installed. "
-        "Run: pip install playwright  &&  playwright install chromium"
-    )
+_PLAYWRIGHT_AVAILABLE = importlib.util.find_spec("playwright") is not None
+_BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Annotations only — `from __future__ import annotations` above makes every one
 # of them a string, so these names are never looked up at runtime and cost
@@ -85,25 +68,21 @@ _OS = platform.system()   # "Windows" | "Darwin" | "Linux"
 
 def _normalize_url(url: str) -> str:
     """
-    Bare words like "instagram" → "https://instagram.com"
-    Domains like "instagram.com" → "https://instagram.com"
-    Full URLs pass through unchanged.
+    Bare words like "instagram" -> "https://instagram.com"
+    Domains like "instagram.com" -> "https://instagram.com"
+    Only http:// and https:// URLs are allowed; unsafe schemes return "".
     """
-    url = url.strip()
-    # Trailing sentence punctuation is never part of an address, and it arrives
-    # more often than anyone would guess: a name lifted out of a sentence brings
-    # the full stop with it, and youtube.com/@name./videos opens an error page
-    # that looks like a page. Stripping it costs nothing and is true of every
-    # site in every language.
-    url = url.rstrip(".,;:!?'\"")
+    url = (url or "").strip().rstrip(".,;:!?'\"")
     if not url:
-        return "about:blank"
+        return ""
     if "://" in url:
-        return url
-    # No dot at all → assume .com  (e.g. "instagram" → "instagram.com")
+        return url if safe_http.is_http_url(url) else ""
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", url) and not re.match(r"^[A-Za-z0-9.\-]+:\d+(?:/|$)", url):
+        return ""
     if "." not in url:
         url = url + ".com"
-    return "https://" + url
+    candidate = "https://" + url
+    return candidate if safe_http.is_http_url(candidate) else ""
 
 
 def _user_agent() -> str:
@@ -134,16 +113,27 @@ def _real_profile_dir(browser: str) -> str:
     candidates: list[Path] = []
 
     if _OS == "Windows":
-        m = {
-            "chrome":   [Path(local) / "Google"          / "Chrome"          / "User Data"],
-            "edge":     [Path(local) / "Microsoft"        / "Edge"            / "User Data"],
-            "brave":    [Path(local) / "BraveSoftware"    / "Brave-Browser"   / "User Data"],
-            "vivaldi":  [Path(local) / "Vivaldi"          / "User Data"],
-            "opera":    [Path(roam)  / "Opera Software"   / "Opera Stable",
-                         Path(local) / "Opera Software"   / "Opera Stable"],
-            "operagx":  [Path(roam)  / "Opera Software"   / "Opera GX Stable",
-                         Path(local) / "Opera Software"   / "Opera GX Stable"],
-        }
+        m: dict[str, list[Path]] = {}
+        if local:
+            lp = Path(local)
+            m["chrome"] = [lp / "Google" / "Chrome" / "User Data"]
+            m["edge"] = [lp / "Microsoft" / "Edge" / "User Data"]
+            m["brave"] = [lp / "BraveSoftware" / "Brave-Browser" / "User Data"]
+            m["vivaldi"] = [lp / "Vivaldi" / "User Data"]
+        opera_cands: list[Path] = []
+        operagx_cands: list[Path] = []
+        if roam:
+            rp = Path(roam)
+            opera_cands.append(rp / "Opera Software" / "Opera Stable")
+            operagx_cands.append(rp / "Opera Software" / "Opera GX Stable")
+        if local:
+            lp = Path(local)
+            opera_cands.append(lp / "Opera Software" / "Opera Stable")
+            operagx_cands.append(lp / "Opera Software" / "Opera GX Stable")
+        if opera_cands:
+            m["opera"] = opera_cands
+        if operagx_cands:
+            m["operagx"] = operagx_cands
         candidates = m.get(browser, [])
 
     elif _OS == "Darwin":
@@ -184,7 +174,10 @@ def _firefox_profile_dir() -> Optional[str]:
     home = Path.home()
 
     if _OS == "Windows":
-        base = Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox"
+        appdata = os.environ.get("APPDATA", "")
+        if not appdata:
+            return None
+        base = Path(appdata) / "Mozilla" / "Firefox"
     elif _OS == "Darwin":
         base = home / "Library" / "Application Support" / "Firefox"
     else:
@@ -224,12 +217,16 @@ def _find_opera_windows() -> Optional[str]:
     prog   = os.environ.get("PROGRAMFILES", "")
     prog86 = os.environ.get("PROGRAMFILES(X86)", "")
 
-    candidates = [
-        Path(local)  / "Programs" / "Opera"    / "opera.exe",
-        Path(local)  / "Programs" / "Opera GX" / "opera.exe",
-        Path(prog)   / "Opera"    / "opera.exe",
-        Path(prog86) / "Opera"    / "opera.exe",
-    ]
+    candidates: list[Path] = []
+    if local:
+        candidates.extend([
+            Path(local) / "Programs" / "Opera" / "opera.exe",
+            Path(local) / "Programs" / "Opera GX" / "opera.exe",
+        ])
+    if prog:
+        candidates.append(Path(prog) / "Opera" / "opera.exe")
+    if prog86:
+        candidates.append(Path(prog86) / "Opera" / "opera.exe")
     for p in candidates:
         if p.exists():
             print(f"[Browser] Opera found at: {p}")
@@ -246,10 +243,9 @@ def _find_opera_windows() -> Optional[str]:
         for key_path in keys:
             for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
                 try:
-                    k   = winreg.OpenKey(hive, key_path)
-                    val = winreg.QueryValue(k, None)
-                    winreg.CloseKey(k)
-                    exe = val.strip().strip('"').split('"')[0].split(" --")[0].strip()
+                    with winreg.OpenKey(hive, key_path) as k:
+                        val = winreg.QueryValue(k, None)
+                    exe = os.path.expandvars(str(val or "")).strip().strip('"').split('"')[0].split(" --")[0].strip()
                     if exe and Path(exe).exists():
                         print(f"[Browser] Opera found via registry: {exe}")
                         return exe
@@ -270,10 +266,9 @@ def _find_exe_windows(prog_name: str) -> Optional[str]:
         for key_path in paths_to_try:
             for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
                 try:
-                    k   = winreg.OpenKey(hive, key_path)
-                    val = winreg.QueryValue(k, None)
-                    winreg.CloseKey(k)
-                    exe = val.strip().strip('"').split('"')[0].split(" --")[0].strip()
+                    with winreg.OpenKey(hive, key_path) as k:
+                        val = winreg.QueryValue(k, None)
+                    exe = os.path.expandvars(str(val or "")).strip().strip('"').split('"')[0].split(" --")[0].strip()
                     if exe and Path(exe).exists():
                         return exe
                 except Exception:
@@ -380,13 +375,12 @@ def _detect_default_browser() -> str:
     try:
         if _OS == "Windows":
             import winreg
-            k = winreg.OpenKey(
+            with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\Shell\Associations"
                 r"\UrlAssociations\http\UserChoice",
-            )
-            prog_id = winreg.QueryValueEx(k, "ProgId")[0].lower()
-            winreg.CloseKey(k)
+            ) as k:
+                prog_id = str(winreg.QueryValueEx(k, "ProgId")[0]).lower()
             for kw in ("edge", "firefox", "opera", "brave", "vivaldi", "chrome"):
                 if kw in prog_id:
                     return kw
@@ -501,32 +495,49 @@ def _native_outcome(name: str, url: str) -> str:
         browser=name, url=url, browser_running=running)
 
 
-def _open_native(url: str, browser_name: Optional[str]) -> str:
+def _incognito_flags(name: str) -> list[str]:
+    if name == "edge":
+        return ["--inprivate"]
+    if name == "firefox":
+        return ["-private-window"]
+    if name in _CHROMIUM_FAMILY:
+        return ["--incognito"]
+    return []
+
+
+def _open_native(url: str, browser_name: Optional[str], incognito: bool = False) -> str:
     """
     Opens the user's REAL browser normally — with their own profile,
-    logged-in accounts and extensions. No automation attaches, so an
-    about:blank tab or a blank profile NEVER shows up.
-    If url is empty the browser starts with no URL (its own start page /
-    session restore) — exactly as if the user had opened it themselves.
-    Works on all three of Windows / macOS / Linux.
+    logged-in accounts and extensions. Only http:// and https:// URLs are allowed.
     """
-    url = _normalize_url(url) if url and url.strip() else ""
-    if url == "about:blank":
+    raw_url = (url or "").strip()
+    if raw_url:
+        url = _normalize_url(raw_url)
+        if not url:
+            return outcome.failed(
+                "browser_control",
+                f"blocked unsafe or invalid URL: {raw_url!r} (only http:// and https:// are allowed)",
+            )
+    else:
         url = ""
 
     name = None
     if browser_name:
         name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
-    elif not url:
-        # No URL → only a window will open; needs the default browser's exe
+    elif not url or incognito:
         name = _detect_default_browser()
 
     # Specific browser → launch its own executable, exactly like the user would.
     if name:
+        extra_flags = _incognito_flags(name) if incognito else []
         if _OS == "Darwin":
             app = _MAC_APP_NAMES.get(name)
             if app:
-                cmd = ["open", "-a", app] + ([url] if url else [])
+                cmd = ["open", "-a", app]
+                if extra_flags:
+                    cmd += ["--args"] + extra_flags + ([url] if url else [])
+                elif url:
+                    cmd.append(url)
                 try:
                     subprocess.run(cmd, check=True, timeout=10)
                     return _native_outcome(name, url)
@@ -543,7 +554,7 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
         if exe:
             try:
                 subprocess.Popen(
-                    [exe] + _launch_flags(name) + ([url] if url else []),
+                    [exe] + _launch_flags(name) + extra_flags + ([url] if url else []),
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 return _native_outcome(name, url)
@@ -571,8 +582,7 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
         #
         # os.startfile / open / xdg-open all return as soon as the request is
         # accepted. None of them waits for a browser, and none reports whether
-        # the page loaded — the same gap that made open_app say "Opened
-        # Spotify." off the back of a shell starting. Unlike the playwright
+        # the page loaded. Unlike the playwright
         # path above there is no page object here to read a url from, so this
         # says what it actually knows.
         return outcome.unverified(
@@ -621,37 +631,67 @@ class _BrowserSession:
     def start(self):
         if self._thread and self._thread.is_alive():
             return
+        self._ready.clear()
         self._thread = threading.Thread(
             target=self._run_loop,
             daemon=True,
             name=f"BrowserThread-{self.browser_name}",
         )
         self._thread.start()
-        self._ready.wait(timeout=20)
+        if not self._ready.wait(timeout=20):
+            raise RuntimeError(f"Browser session for '{self.browser_name}' failed to initialize in time.")
 
     def _run_loop(self):
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._async_init())
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._async_init())
+        except Exception as exc:
+            self._init_error = exc
+            self._ready.set()
+            loop.close()
+            self._loop = None
+            return
+        self._init_error = None
         self._ready.set()
-        self._loop.run_forever()
+        try:
+            loop.run_forever()
+        finally:
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            loop.close()
+            self._loop = None
 
     async def _async_init(self):
-        # The one door into a live session: nothing in this class reaches
-        # async_playwright or PlaywrightTimeout without coming through here
-        # first, so binding them at this point is enough for the whole file.
         _load_playwright()
         self._pw = await async_playwright().start()
 
     def run(self, coro, timeout: int = 60) -> str:
-        if not self._loop:
+        if not self._ready.is_set() or getattr(self, "_init_error", None):
+            err = getattr(self, "_init_error", None)
+            raise RuntimeError(f"Session for '{self.browser_name}' unavailable: {err or 'not ready'}")
+        if not self._loop or self._loop.is_closed():
             raise RuntimeError(f"Session for '{self.browser_name}' not started.")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=timeout)
 
     def close(self):
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(self._async_close(), self._loop).result(10)
+        loop = self._loop
+        if loop and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(self._async_close(), loop).result(10)
+            except Exception:
+                pass
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=5)
+        self._thread = None
 
     async def _async_close(self):
         if self._context:
@@ -664,7 +704,7 @@ class _BrowserSession:
                 await self._pw.stop()
             except Exception:
                 pass
-        self._context = self._page = None
+        self._context = self._page = self._pw = None
 
     async def _adopt_page(self) -> Page:
         """
@@ -686,7 +726,7 @@ class _BrowserSession:
 
         if self._spec is None:
             raise RuntimeError(
-                f"'{self.browser_name}' bu platformda ({_OS}) desteklenmiyor."
+                f"'{self.browser_name}' is not supported on this platform ({_OS})."
             )
 
         engine_name = self._spec["engine"]
@@ -818,8 +858,13 @@ class _BrowserSession:
         return self._page
 
     async def go_to(self, url: str) -> str:
-
+        raw_url  = url
         url      = _normalize_url(url)
+        if not url:
+            return outcome.failed(
+                "browser_control",
+                f"blocked unsafe or invalid URL: {raw_url!r} (only http:// and https:// are allowed)",
+            )
         page     = await self._get_page()
         prev_url = page.url
 
@@ -875,8 +920,8 @@ class _BrowserSession:
             "not have answered", url=url)
 
     async def search(self, query: str, engine: str = "google") -> str:
-        base = _SEARCH_ENGINES.get(engine.lower(), _SEARCH_ENGINES["google"])
-        return await self.go_to(base + query.replace(" ", "+"))
+        base = _SEARCH_ENGINES.get((engine or "google").lower(), _SEARCH_ENGINES["google"])
+        return await self.go_to(base + urllib.parse.quote_plus(str(query or "")))
 
     async def click(self, selector: str = None, text: str = None) -> str:
         page = await self._get_page()
@@ -895,7 +940,7 @@ class _BrowserSession:
                 "no element matching that appeared on the page in time",
                 selector=selector or text)
         except Exception as e:
-            return f"Click error: {e}"
+            return outcome.failed("browser_control", f"click failed: {e}")
 
     async def type_text(self, selector: str = None, text: str = "",
                         clear_first: bool = True) -> str:
@@ -905,11 +950,9 @@ class _BrowserSession:
             if clear_first:
                 await el.clear()
             await el.type(text, delay=50)
-            # playwright raises when the field is not there, so reaching this
-            # line means the text went into a real input.
             return outcome.done("browser_control", typed=True, verified=True)
         except Exception as e:
-            return f"Type error: {e}"
+            return outcome.failed("browser_control", f"type failed: {e}")
 
     async def scroll(self, direction: str = "down", amount: int = 500) -> str:
         page = await self._get_page()
@@ -918,7 +961,7 @@ class _BrowserSession:
             await page.mouse.wheel(0, y)
             return f"Scrolled {direction}."
         except Exception as e:
-            return f"Scroll error: {e}"
+            return outcome.failed("browser_control", f"scroll failed: {e}")
 
     async def press(self, key: str) -> str:
         page = await self._get_page()
@@ -926,21 +969,23 @@ class _BrowserSession:
             await page.keyboard.press(key)
             return f"Pressed: {key}"
         except Exception as e:
-            return f"Key error: {e}"
+            return outcome.failed("browser_control", f"key press failed: {e}")
 
     async def get_text(self) -> str:
         page = await self._get_page()
         try:
             text = await page.inner_text("body")
-            return text[:4_000]
+            return outcome.untrusted("web", text[:4_000])
         except Exception as e:
-            return f"Could not get page text: {e}"
+            return outcome.failed("browser_control", f"could not get page text: {e}")
 
     async def get_url(self) -> str:
         page = await self._get_page()
         return page.url
 
     async def fill_form(self, fields: dict) -> str:
+        if not isinstance(fields, dict) or not fields:
+            return outcome.failed("browser_control", "no form fields were provided")
         page    = await self._get_page()
         results = []
         for selector, value in fields.items():
@@ -948,13 +993,14 @@ class _BrowserSession:
                 el = page.locator(selector).first
                 await el.clear()
                 await el.type(str(value), delay=40)
-                results.append(f"✓ {selector}")
+                results.append(f"OK {selector}")
             except Exception as e:
-                results.append(f"✗ {selector}: {e}")
+                results.append(f"ERR {selector}: {e}")
         return "Form filled: " + ", ".join(results)
 
     async def smart_click(self, description: str) -> str:
         page = await self._get_page()
+        esc_desc = str(description or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
         for role in ("button", "link", "searchbox", "textbox", "menuitem", "tab"):
             try:
                 loc = page.get_by_role(role, name=description)
@@ -967,8 +1013,8 @@ class _BrowserSession:
             lambda: page.get_by_text(description, exact=False).first.click(timeout=5_000),
             lambda: page.get_by_placeholder(description, exact=False).first.click(timeout=5_000),
             lambda: page.locator(
-                f'[alt*="{description}" i],[title*="{description}" i],'
-                f'[aria-label*="{description}" i]'
+                f'[alt*="{esc_desc}" i],[title*="{esc_desc}" i],'
+                f'[aria-label*="{esc_desc}" i]'
             ).first.click(timeout=5_000),
         ):
             try:
@@ -976,7 +1022,7 @@ class _BrowserSession:
                 return f"Clicked: '{description}'"
             except Exception:
                 pass
-        return f"Could not find element: '{description}'"
+        return outcome.failed("browser_control", f"could not find element: '{description}'")
 
     async def smart_type(self, description: str, text: str) -> str:
         page = await self._get_page()
@@ -1021,11 +1067,23 @@ class _BrowserSession:
     async def screenshot(self, path: str = None) -> str:
         page = await self._get_page()
         try:
-            save_path = path or str(Path.home() / "Desktop" / "jarvis_screenshot.png")
-            await page.screenshot(path=save_path, full_page=False)
-            return f"Screenshot saved: {save_path}"
+            desktop = get_desktop_dir().resolve()
+            app_root = _BASE_DIR.resolve()
+            if path:
+                raw_p = Path(str(path)).expanduser()
+                save_target = (raw_p if raw_p.is_absolute() else desktop / raw_p).resolve()
+                if not (save_target.is_relative_to(desktop) or save_target.is_relative_to(app_root)):
+                    return outcome.failed(
+                        "browser_control",
+                        "screenshot path must be inside your Desktop or the JARVIS folder",
+                    )
+            else:
+                save_target = desktop / "jarvis_screenshot.png"
+            save_target.parent.mkdir(parents=True, exist_ok=True)
+            await page.screenshot(path=str(save_target), full_page=False)
+            return outcome.done("browser_control", screenshot=str(save_target), verified=True)
         except Exception as e:
-            return f"Screenshot error: {e}"
+            return outcome.failed("browser_control", f"screenshot failed: {e}")
 
     async def back(self) -> str:
         page = await self._get_page()
@@ -1090,26 +1148,33 @@ class _SessionRegistry:
             return self._sessions[browser_name]
 
     def get(self, browser_name: str | None = None) -> _BrowserSession:
-        if not browser_name:
-            browser_name = self._active_browser or _detect_default_browser()
-        browser_name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
+        with self._lock:
+            if not browser_name:
+                browser_name = self._active_browser or _detect_default_browser()
+            browser_name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
         sess = self._get_or_create(browser_name)
-        self._active_browser = browser_name
+        with self._lock:
+            self._active_browser = browser_name
         return sess
 
     def switch(self, browser_name: str) -> str:
         browser_name = _ALIASES.get(browser_name.lower().strip(), browser_name.lower().strip())
         self._get_or_create(browser_name)
-        self._active_browser = browser_name
-        return f"Active browser → {browser_name}"
+        with self._lock:
+            self._active_browser = browser_name
+        return f"Active browser -> {browser_name}"
+
+    def active_name(self) -> str:
+        with self._lock:
+            return self._active_browser
 
     def close_one(self, browser_name: str) -> str:
         with self._lock:
             sess = self._sessions.pop(browser_name, None)
+            if sess and self._active_browser == browser_name:
+                self._active_browser = ""
         if sess:
             sess.close()
-            if self._active_browser == browser_name:
-                self._active_browser = ""
             return f"{browser_name} closed."
         return f"No active session for: {browser_name}"
 
@@ -1203,22 +1268,18 @@ def browser_control(
         return result
 
     if action == "close":
-        target = browser or _registry._active_browser
-        result = _registry.close_one(target) if target else "No browser specified."
+        target = browser or _registry.active_name()
+        result = _registry.close_one(target) if target else outcome.failed("browser_control", "no browser specified")
         _log(player, result)
         return result
 
     # ── Navigation is ALWAYS native ──────────────────────────────────────────
-    # go_to / search / new_tab open the site in the user's own browser —
-    # their own profile, logged-in accounts and start page; exactly as if the
-    # user had opened it themselves. A controlled window with about:blank never
-    # opens here. The only exception: if an automation flow is already running,
-    # navigation continues in that window (so multi-step tasks aren't split).
     if action in ("open", "navigate", "visit"):
         action = "go_to"
 
     if action in ("go_to", "search", "new_tab"):
-        if _registry.has(browser):
+        incognito = bool(params.get("incognito", False))
+        if _registry.has(browser) and not incognito:
             sess = _registry.get(browser)
             try:
                 if action == "search":
@@ -1229,37 +1290,38 @@ def browser_control(
                 else:
                     result = sess.run(sess.go_to(params.get("url", "")))
             except concurrent.futures.TimeoutError:
-                result = f"Browser action '{action}' timed out (60s)."
+                result = outcome.failed("browser_control", f"browser action '{action}' timed out (60s)")
             except Exception as e:
-                result = f"Browser error ({action}): {e}"
+                result = outcome.failed("browser_control", f"browser error ({action}): {e}")
             _log(player, result)
             return result
 
         if action == "search":
-            base    = _SEARCH_ENGINES.get(params.get("engine", "google").lower(),
+            base    = _SEARCH_ENGINES.get(str(params.get("engine", "google")).lower(),
                                           _SEARCH_ENGINES["google"])
-            nav_url = base + params.get("query", "").replace(" ", "+")
+            nav_url = base + urllib.parse.quote_plus(str(params.get("query", "")))
         else:
-            nav_url = params.get("url", "").strip()
+            nav_url = str(params.get("url", "") or "").strip()
 
-        result = _open_native(nav_url, browser)
-        # Remembered unless it outright FAILED. `unverified` is now the normal
-        # answer for a native open - the browser does not report back - and
-        # treating that as a problem would stop the automation session ever
-        # resuming the page the user is actually looking at.
-        if nav_url and not result.startswith(f"status={outcome.FAILED} "):
-            _registry.note_native_url(_normalize_url(nav_url))
+        result = _open_native(nav_url, browser, incognito=incognito)
+        norm_url = _normalize_url(nav_url) if nav_url else ""
+        if norm_url and not result.startswith(f"status={outcome.FAILED} "):
+            _registry.note_native_url(norm_url)
         _log(player, result)
         return result
 
     # ── Interactive actions (click/type/read…) ───────────────────────────────
-    # These require a physically controllable browser; the automation window
-    # only opens here, and as soon as it opens it goes to the user's last
-    # navigated page — it doesn't sit on a blank page.
+    if not _PLAYWRIGHT_AVAILABLE:
+        result = outcome.failed(
+            "browser_control",
+            "interactive browser actions require playwright (pip install playwright && playwright install chromium)",
+        )
+        _log(player, result)
+        return result
     try:
         sess = _registry.get(browser)
     except Exception as e:
-        result = f"Could not start browser session: {e}"
+        result = outcome.failed("browser_control", f"could not start browser session: {e}")
         _log(player, result)
         return result
 
@@ -1304,9 +1366,9 @@ def browser_control(
             result = _unknown_action(action)
 
     except concurrent.futures.TimeoutError:
-        result = f"Browser action '{action}' timed out (60s)."
+        result = outcome.failed("browser_control", f"browser action '{action}' timed out (60s)")
     except Exception as e:
-        result = f"Browser error ({action}): {e}"
+        result = outcome.failed("browser_control", f"browser error ({action}): {e}")
 
     _log(player, result)
     return result
@@ -1321,44 +1383,17 @@ def _log(player, text: str):
     print(f"[Browser] {str(text)[:80]}")
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "browser_control",
     "description": (
         "Controls the web browser and everything INSIDE a web page: open an "
         "address, search, click, type, scroll, read the page, manage tabs, go "
-        "back and forward. Anything happening on a website is this tool - it "
-        "reads the page itself, which nothing else in the assistant can do. "
-        "THIS TOOL OPENS THE BROWSER ITSELF. Never call open_app for the "
-        "browser first - doing both launches it twice, the second copy on a "
-        "different profile with none of the user's sign-ins. 'Open Chrome and "
-        "go to YouTube' is ONE call to this tool. "
-        "NEVER INVENT AN ADDRESS. Only pass a url you actually know. Anything "
-        "belonging to the user personally - their own channel, profile, "
-        "account page, inbox or playlist - has an address you do NOT know, and "
-        "guessing a path produces an error page that looks like a working one. "
-        "When the exact address is not known: open the site's own address "
-        "(youtube.com, instagram.com) and get to the rest with smart_click on "
-        "what the page shows, or use action='search', or ask the user. A "
-        "guessed path is never acceptable. "
-        "TO CLICK OR TYPE ON A PAGE, PREFER action='smart_click' or "
-        "action='smart_type' with a 'description' of what the thing SAYS on "
-        "screen - the visible label, in the page's own language. They search "
-        "the page by role, label, placeholder and text and find it. Plain "
-        "'click' with a 'selector' needs a CSS selector that is exactly right "
-        "for that site's markup, which is not something to guess at; use it "
-        "only when the selector is known. "
-        "For a job on a page that takes several steps - open a site, then find "
-        "and click something on it - call 'screen_agent' instead: it plans the "
-        "steps, calls this tool for each of them, and checks after every one "
-        "that it actually worked. "
-        "Read the status it returns. 'done' means it was confirmed - for an "
-        "open, the url reported back is the page's OWN address, so if it "
-        "differs from what was asked for the site redirected and the user "
-        "should be told. 'unverified' means the address was handed to a browser "
-        "that does not report back: whether the page loaded, redirected or does "
-        "not exist is unknown, so say it was opened but NOT confirmed and never "
-        "that the page is up. 'failed' means nothing happened."
+        "back and forward. Never call app_launcher for the browser first. "
+        "Only pass http:// or https:// URLs you actually know. "
+        "To click or type on a page, prefer 'smart_click' or 'smart_type' with 'description'. "
+        "Read the status returned: 'done' was confirmed, 'unverified' means the address "
+        "was handed to the OS browser without confirmation, and 'failed' means nothing happened."
     ),
     "brief": (
         "Controls the web browser: open a URL, navigate, click, read the page."
@@ -1413,6 +1448,10 @@ TOOL = {
             "path": {
                 "type": "STRING",
                 "description": "Save path for screenshot"
+            },
+            "fields": {
+                "type": "OBJECT",
+                "description": "Mapping of CSS selectors to values for fill_form action"
             },
             "incognito": {
                 "type": "BOOLEAN",

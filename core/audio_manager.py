@@ -9,10 +9,8 @@ Low-latency input/output audio pipeline with real-time RMS visualizer streaming.
 
 from __future__ import annotations
 
-import math
 import threading
-import time
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 try:
@@ -40,19 +38,23 @@ class AudioManager:
 
     def add_level_callback(self, cb: Callable[[float], None]) -> None:
         """Register listener for 0.0 - 1.0 audio amplitude meter."""
-        self._level_callbacks.append(cb)
+        with self._lock:
+            self._level_callbacks.append(cb)
 
     def add_data_callback(self, cb: Callable[[np.ndarray], None]) -> None:
         """Register listener for raw PCM audio blocks."""
-        self._audio_data_callbacks.append(cb)
+        with self._lock:
+            self._audio_data_callbacks.append(cb)
 
     def set_muted(self, muted: bool) -> None:
         """Toggles microphone mute state."""
-        self._is_muted = muted
+        with self._lock:
+            self._is_muted = bool(muted)
 
     @property
     def is_muted(self) -> bool:
-        return self._is_muted
+        with self._lock:
+            return self._is_muted
 
     # =========================================================================================
     # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
@@ -97,9 +99,12 @@ class AudioManager:
         """High-frequency callback processing incoming audio buffers."""
         if status:
             pass  # Overflow or underflow
-        if self._is_muted:
-            self._current_level = 0.0
-            return
+        with self._lock:
+            if self._is_muted:
+                self._current_level = 0.0
+                return
+            level_cbs = list(self._level_callbacks)
+            data_cbs = list(self._audio_data_callbacks)
 
         # Calculate Root Mean Square (RMS) amplitude
         pcm_data = indata[:, 0]
@@ -108,33 +113,41 @@ class AudioManager:
         scaled_level = min(1.0, float(rms * 12.0))
         self._current_level = scaled_level
 
-        for cb in self._level_callbacks:
+        for cb in level_cbs:
             try:
                 cb(scaled_level)
             except Exception:
                 pass
 
-        for cb in self._audio_data_callbacks:
-            try:
-                cb(pcm_data.copy())
-            except Exception:
-                pass
+        if data_cbs:
+            pcm_copy = pcm_data.copy()
+            for cb in data_cbs:
+                try:
+                    cb(pcm_copy)
+                except Exception:
+                    pass
 
     def start_stream(self) -> bool:
         """Starts real-time microphone capture."""
-        if not HAVE_SOUNDDEVICE or self._is_recording:
+        if not HAVE_SOUNDDEVICE:
             return False
+        with self._lock:
+            if self._is_recording:
+                return False
+            device_idx = self._input_device_idx
         try:
-            self._stream = sd.InputStream(
+            stream = sd.InputStream(
                 samplerate=self.sample_rate,
                 blocksize=self.block_size,
-                device=self._input_device_idx,
+                device=device_idx,
                 channels=1,
                 dtype="float32",
                 callback=self._audio_callback
             )
-            self._stream.start()
-            self._is_recording = True
+            stream.start()
+            with self._lock:
+                self._stream = stream
+                self._is_recording = True
             return True
         except Exception as exc:
             print(f"[AudioManager] Start stream failed: {exc}")
@@ -142,14 +155,16 @@ class AudioManager:
 
     def stop_stream(self) -> None:
         """Stops audio capture stream."""
-        self._is_recording = False
-        if self._stream is not None:
+        with self._lock:
+            self._is_recording = False
+            stream = self._stream
+            self._stream = None
+        if stream is not None:
             try:
-                self._stream.stop()
-                self._stream.close()
+                stream.stop()
+                stream.close()
             except Exception:
                 pass
-            self._stream = None
 
 
 # Global Singleton instance

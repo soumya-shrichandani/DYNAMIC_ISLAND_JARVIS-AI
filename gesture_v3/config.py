@@ -8,14 +8,15 @@
 """
 Centralized source of truth for all physics, UI, logic, and gesture constants.
 """
-import math
-import pyautogui
+
+from __future__ import annotations
+
+from typing import Tuple
 
 # --- SYSTEM ---
 APP_NAME = "J.A.R.V.I.S Gesture Interface"
 AUTHOR = "Soumya Shrichandani"
 COPYRIGHT = "Copyright (c) 2026 Soumya Shrichandani. All Rights Reserved."
-WINDOW_WIDTH, WINDOW_HEIGHT = pyautogui.size()
 TARGET_FPS = 30
 
 # --- PERCEPTION (OneEuroFilter) ---
@@ -41,7 +42,6 @@ CLICK_COOLDOWN = 0.4
 
 # --- SCROLL ---
 SCROLL_SPEED = 20
-SCROLL_DEADZONE = 0.05
 
 # --- DRAG ---
 DRAG_TOGGLE_COOLDOWN = 1.0
@@ -53,17 +53,10 @@ COLOR_MOVE = (255, 255, 255)
 COLOR_CLICK = (0, 0, 255)
 COLOR_RIGHT_CLICK = (255, 0, 0)
 COLOR_SCROLL = (255, 0, 255)
-COLOR_TEXT = (255, 255, 255)
 
-# --- SAFETY & TELEMETRY ---
-FAILSAFE_FPS = 5
-
-# --- SCREEN ---
-SCREEN_WIDTH, SCREEN_HEIGHT = pyautogui.size()
-
-# --- AIR CANVAS COORDINATE MAPPING ---
+# --- CANVAS COORDINATE MAPPING ---
 # Active zone margins: amount to trim from each edge of the camera frame.
-# 0.10 = 10% margin each side → user only needs to move hand in central 80% of frame.
+# 0.10 = 10% margin each side -> user only needs to move hand in central 80% of frame.
 CANVAS_MARGIN_X = 0.10
 CANVAS_MARGIN_Y = 0.10
 
@@ -72,7 +65,7 @@ SLEEP_TOGGLE_HOLD_TIME = 0.45    # Smooth & responsive hold time (seconds)
 SLEEP_TOGGLE_COOLDOWN  = 0.80    # Cooldown between sleep state switches (seconds)
 
 # --- MODE SWITCHING (Rock Sign) ---
-DRAW_TOGGLE_HOLD_TIME = 0.8    # seconds of continuous hold to toggle Air Canvas
+DRAW_TOGGLE_HOLD_TIME = 0.8    # seconds of continuous hold to toggle Desktop Overlay Canvas
 DRAW_TOGGLE_COOLDOWN  = 1.5    # post-toggle cooldown (seconds)
 
 # --- PEN SMOOTHER (AdaptiveSmoother) ---
@@ -105,7 +98,7 @@ RADIAL_COLORS = [
     ("#BF00FF", "HOLOGRAM PURPLE"),
 ]
 
-# Keyboard quick-switch mapping for Air-Canvas colors
+# Keyboard quick-switch mapping for Desktop Overlay colors
 KEYBOARD_COLOR_MAP = {
     ord('1'): ("#00FFFF", "JARVIS CYAN"),
     ord('2'): ("#FF2A2A", "STARK RED"),
@@ -117,9 +110,20 @@ KEYBOARD_COLOR_MAP = {
 # --- SAVE ---
 DRAWINGS_DIR = "drawings"
 
-# --- HUD COLORS (BGR for OpenCV) ---
-COLOR_NEON_CYAN   = (255, 255, 0)
-COLOR_NEON_RED    = (40, 40, 255)
-COLOR_NEON_GREEN  = (40, 255, 40)
-COLOR_NEON_YELLOW = (0, 255, 255)
-COLOR_ERASER      = (180, 180, 180)
+
+def get_screen_size() -> Tuple[int, int]:
+    """Lazily queries the active primary display resolution without import-time side effects."""
+    try:
+        import pyautogui
+        size = pyautogui.size()
+        return max(1, int(size.width)), max(1, int(size.height))
+    except Exception:
+        return 1920, 1080
+
+
+def __getattr__(name: str):
+    if name in ("SCREEN_WIDTH", "WINDOW_WIDTH"):
+        return get_screen_size()[0]
+    if name in ("SCREEN_HEIGHT", "WINDOW_HEIGHT"):
+        return get_screen_size()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

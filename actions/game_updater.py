@@ -1,6 +1,7 @@
 import os
 import platform
 import re
+import shlex
 import sys
 import json
 import time
@@ -8,6 +9,12 @@ import subprocess
 import threading
 from pathlib import Path
 from datetime import datetime
+from xml.sax.saxutils import escape as _xml_escape
+
+if __name__ == "__main__":
+    _proj_root = str(Path(__file__).resolve().parent.parent)
+    if _proj_root not in sys.path:
+        sys.path.insert(0, _proj_root)
 
 from config import get_os, is_windows, is_mac, is_linux
 
@@ -74,9 +81,8 @@ def _find_steam_windows() -> Path | None:
             (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\Valve\Steam"),
         ]:
             try:
-                key = winreg.OpenKey(hive, key_path)
-                val, _ = winreg.QueryValueEx(key, "InstallPath")
-                winreg.CloseKey(key)
+                with winreg.OpenKey(hive, key_path) as key:
+                    val, _ = winreg.QueryValueEx(key, "InstallPath")
                 p = Path(val)
                 if p.exists() and (p / "steam.exe").exists():
                     return p
@@ -84,11 +90,13 @@ def _find_steam_windows() -> Path | None:
                 continue
     except ImportError:
         pass
-    for p in [
-        Path(os.environ.get("ProgramFiles(x86)", "")) / "Steam",
-        Path(os.environ.get("ProgramFiles", ""))       / "Steam",
-        Path("C:/Steam"), Path("D:/Steam"), Path("E:/Steam"), Path("F:/Steam"),
-    ]:
+    cands = []
+    for env_key in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            cands.append(Path(base) / "Steam")
+    cands.extend([Path("C:/Steam"), Path("D:/Steam"), Path("E:/Steam"), Path("F:/Steam")])
+    for p in cands:
         if p.exists() and (p / "steam.exe").exists():
             return p
     return None
@@ -174,11 +182,11 @@ def _is_steam_running() -> bool:
     try:
         if is_windows():
             out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe"],
-                                 capture_output=True, text=True, **_CNW).stdout
+                                 capture_output=True, text=True, timeout=8, **_CNW).stdout
             return "steam.exe" in out.lower()
         proc = "steam_osx" if is_mac() else "steam"
         return bool(subprocess.run(["pgrep", "-x", proc],
-                                   capture_output=True, text=True).stdout.strip())
+                                   capture_output=True, text=True, timeout=8).stdout.strip())
     except Exception:
         return False
 
@@ -350,37 +358,41 @@ def _handle_install_dialog_pyautogui(game_name: str, best_drive: dict) -> str:
         return (f"Install dialog opened for '{game_name}'. "
                 f"Please select '{best_drive['letter']}:' and click Install manually.")
 
+    prev_failsafe = getattr(pyautogui, "FAILSAFE", True)
     pyautogui.FAILSAFE = False
-    drive_label = f"{best_drive['letter']}:"
-    install_win = None
-
-    for _ in range(30):
-        time.sleep(0.5)
-        for w in gw.getAllWindows():
-            if ("install" in w.title.lower() or "steam" in w.title.lower()) \
-                    and w.width > 300 and w.visible:
-                install_win = w
-                break
-        if install_win:
-            break
-
-    if not install_win:
-        return f"Please select '{drive_label}' and click Install in Steam for '{game_name}'."
-
     try:
-        install_win.activate()
-        time.sleep(0.4)
-    except Exception:
-        pass
+        drive_label = f"{best_drive['letter']}:"
+        install_win = None
 
-    wx, wy = install_win.left, install_win.top
-    ww, wh = install_win.width, install_win.height
-    pyautogui.click(wx + int(ww * 0.35), wy + int(wh * 0.45))
-    time.sleep(0.2)
-    pyautogui.typewrite(best_drive["letter"], interval=0.05)
-    time.sleep(0.2)
-    pyautogui.click(wx + int(ww * 0.72), wy + int(wh * 0.88))
-    return f"Attempted drive {drive_label} selection and Install click for '{game_name}'."
+        for _ in range(30):
+            time.sleep(0.5)
+            for w in gw.getAllWindows():
+                if ("install" in w.title.lower() or "steam" in w.title.lower()) \
+                        and w.width > 300 and w.visible:
+                    install_win = w
+                    break
+            if install_win:
+                break
+
+        if not install_win:
+            return f"Please select '{drive_label}' and click Install in Steam for '{game_name}'."
+
+        try:
+            install_win.activate()
+            time.sleep(0.4)
+        except Exception:
+            pass
+
+        wx, wy = install_win.left, install_win.top
+        ww, wh = install_win.width, install_win.height
+        pyautogui.click(wx + int(ww * 0.35), wy + int(wh * 0.45))
+        time.sleep(0.2)
+        pyautogui.typewrite(best_drive["letter"], interval=0.05)
+        time.sleep(0.2)
+        pyautogui.click(wx + int(ww * 0.72), wy + int(wh * 0.88))
+        return f"Attempted drive {drive_label} selection and Install click for '{game_name}'."
+    finally:
+        pyautogui.FAILSAFE = prev_failsafe
 
 
 def _handle_install_dialog(game_name: str) -> str:
@@ -396,16 +408,12 @@ def _handle_install_dialog(game_name: str) -> str:
         from pywinauto import Application, findwindows
         dialog = None
 
-        # NOTE: this drives Steam's native installer dialog by matching its
-        # on-screen button/title text, which is localized. We match English and
-        # Turkish labels (install/yükle, next/ileri, ok/tamam). On a Steam client
-        # set to another language the match simply fails and the automation
-        # reports it — it never crashes, and manual install still works.
+        # Match English installer button/title labels.
         for _ in range(40):
             time.sleep(0.5)
             try:
                 for hwnd in findwindows.find_windows(
-                    title_re=r"(?i)(install|yükle|steam)", visible_only=True
+                    title_re=r"(?i)(install|steam)", visible_only=True
                 ):
                     try:
                         app  = Application(backend="uia").connect(handle=hwnd)
@@ -416,8 +424,7 @@ def _handle_install_dialog(game_name: str) -> str:
                                 c.window_text() for c in win.descendants()
                                 if c.window_text()
                             ).upper()
-                            if any(x in all_text for x in
-                                   ("C:", "D:", "E:", "F:", "INSTALL", "YÜKLE")):
+                            if any(x in all_text for x in ("C:", "D:", "E:", "F:", "INSTALL")):
                                 dialog = win
                                 break
                     except Exception:
@@ -433,9 +440,7 @@ def _handle_install_dialog(game_name: str) -> str:
         dialog.set_focus()
         time.sleep(0.4)
         drive_selected  = _select_drive_in_dialog(dialog, drive_letter)
-        install_clicked = _click_button(
-            dialog, ["install", "yükle", "next", "ileri", "ok", "tamam"]
-        )
+        install_clicked = _click_button(dialog, ["install", "next", "ok"])
 
         if install_clicked:
             suffix = f"Selected {drive_label} and" if drive_selected else "Default drive used, but"
@@ -488,7 +493,7 @@ def _search_steam_appid(game_name: str) -> tuple[str | None, str | None]:
 
     if name_lower in _KNOWN_APPIDS:
         app_id, canonical = _KNOWN_APPIDS[name_lower]
-        print(f"[GameUpdater] 📖 Bilinen: {canonical} ({app_id})")
+        print(f"[GameUpdater] Known AppID: {canonical} ({app_id})")
         return app_id, canonical
 
     for key, (app_id, canonical) in _KNOWN_APPIDS.items():
@@ -601,7 +606,10 @@ def _install_steam_game(steam_path: Path, game_name: str = None,
                     f"Try providing the AppID directly.")
         app_id    = found_id
         game_name = found_name or game_name
-        print(f"[GameUpdater] 🔍 Kuruluyor: {game_name} (AppID: {app_id})")
+        print(f"[GameUpdater] Installing: {game_name} (AppID: {app_id})")
+
+    if not re.fullmatch(r"\d+", str(app_id or "")):
+        return f"Invalid Steam AppID: '{app_id}'. Expected digits only."
 
     try:
         _launch_steam_url(exe, f"steam://install/{app_id}")
@@ -632,11 +640,11 @@ def _get_download_status(steam_path: Path) -> str:
 
 def _system_shutdown() -> None:
     if is_windows():
-        subprocess.run(["shutdown", "/s", "/t", "10"], **_CNW)
+        subprocess.run(["shutdown", "/s", "/t", "10"], timeout=10, **_CNW)
     elif is_mac():
-        subprocess.run(["osascript", "-e", 'tell app "System Events" to shut down'])
+        subprocess.run(["osascript", "-e", 'tell app "System Events" to shut down'], timeout=10)
     else:
-        subprocess.run(["systemctl", "poweroff"])
+        subprocess.run(["systemctl", "poweroff"], timeout=10)
 
 
 def _watch_and_shutdown(steam_path: Path, speak=None,
@@ -683,9 +691,8 @@ def _find_epic_exe_windows() -> Path | None:
             (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\EpicGames\EpicGamesLauncher"),
         ]:
             try:
-                key = winreg.OpenKey(hive, key_path)
-                val, _ = winreg.QueryValueEx(key, "AppDataPath")
-                winreg.CloseKey(key)
+                with winreg.OpenKey(hive, key_path) as key:
+                    val, _ = winreg.QueryValueEx(key, "AppDataPath")
                 exe = Path(val) / "Binaries" / "Win64" / "EpicGamesLauncher.exe"
                 if exe.exists():
                     return exe
@@ -693,11 +700,16 @@ def _find_epic_exe_windows() -> Path | None:
                 continue
     except ImportError:
         pass
-    for candidate in [
-        Path(os.environ.get("ProgramFiles(x86)", "")) / "Epic Games" / "Launcher" / "Portal" / "Binaries" / "Win64" / "EpicGamesLauncher.exe",
-        Path(os.environ.get("ProgramFiles", ""))       / "Epic Games" / "Launcher" / "Portal" / "Binaries" / "Win64" / "EpicGamesLauncher.exe",
-        Path(os.environ.get("LOCALAPPDATA", ""))        / "EpicGamesLauncher" / "Portal" / "Binaries" / "Win64" / "EpicGamesLauncher.exe",
-    ]:
+    epic_cands = []
+    for env_key, sub in (
+        ("ProgramFiles(x86)", Path("Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe")),
+        ("ProgramFiles", Path("Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe")),
+        ("LOCALAPPDATA", Path("EpicGamesLauncher/Portal/Binaries/Win64/EpicGamesLauncher.exe")),
+    ):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            epic_cands.append(Path(base) / sub)
+    for candidate in epic_cands:
         if candidate.exists():
             return candidate
     return None
@@ -748,12 +760,12 @@ def _is_epic_running() -> bool:
         if is_windows():
             out = subprocess.run(
                 ["tasklist", "/FI", "IMAGENAME eq EpicGamesLauncher.exe"],
-                capture_output=True, text=True, **_CNW
+                capture_output=True, text=True, timeout=8, **_CNW
             ).stdout
             return "epicgameslauncher.exe" in out.lower()
         proc = "EpicGamesLauncher" if is_mac() else "heroic"
         return bool(subprocess.run(["pgrep", "-x", proc],
-                                   capture_output=True, text=True).stdout.strip())
+                                   capture_output=True, text=True, timeout=8).stdout.strip())
     except Exception:
         return False
 
@@ -763,45 +775,34 @@ def _update_epic_games(epic_exe: Path, game_name: str = None) -> str:
 
     if game_name:
         name_lower = game_name.lower()
-        matched    = [g for g in games if name_lower in g["name"].lower()]
+        matched = [g for g in games if name_lower in g["name"].lower()]
         if not matched:
             return f"'{game_name}' not found in Epic."
-        try:
-            url = f"com.epicgames.launcher://apps/{matched[0]['id']}?action=launch&silent=true"
-            if is_mac():
-                subprocess.Popen(["open", url])
-            elif is_linux():
-                subprocess.Popen([str(epic_exe), url] if epic_exe else ["xdg-open", url])
+        return (
+            f"Silent per-game updates aren't supported by Epic's URI scheme "
+            f"(only launching). Opened nothing for '{matched[0]['name']}' — "
+            f"please update it directly inside Epic Games Launcher."
+        )
+    try:
+        if is_mac():
+            subprocess.Popen(["open", "-a", "Epic Games Launcher"])
+        elif is_linux():
+            if epic_exe:
+                subprocess.Popen([str(epic_exe)])
             else:
-                subprocess.Popen([str(epic_exe), url])
-            return f"Opened Epic for '{matched[0]['name']}'."
-        except Exception as e:
-            return f"Epic update failed: {e}"
-    else:
-        try:
-            if is_mac():
-                subprocess.Popen(["open", "-a", "Epic Games Launcher"])
-            elif is_linux():
-                if epic_exe:
-                    subprocess.Popen([str(epic_exe)])
-                else:
-                    return ("Epic Games is not natively supported on Linux. "
-                            "Consider using Heroic Launcher.")
-            else:
-
-                if _is_epic_running():
-                    for g in games[:10]:
-                        subprocess.Popen([str(epic_exe),
-                            f"com.epicgames.launcher://apps/{g['id']}?action=launch&silent=true"])
-                        time.sleep(0.5)
-                    return f"Triggered update check for {len(games)} Epic game(s)."
-                else:
-                    subprocess.Popen([str(epic_exe)])
-            count = len(games)
-            return (f"Epic Games Launcher opened. {count} game(s) will be checked."
-                    if count else "Epic Games Launcher opened.")
-        except Exception as e:
-            return f"Epic launch failed: {e}"
+                return ("Epic Games is not natively supported on Linux. "
+                        "Consider using Heroic Launcher.")
+        else:
+            if not _is_epic_running():
+                subprocess.Popen([str(epic_exe)])
+        count = len(games)
+        return (
+            f"Epic Games Launcher opened/ready (automatic update triggering isn't supported via Epic URI; "
+            f"{count} installed game(s) can be updated in the launcher)."
+            if count else "Epic Games Launcher opened/ready."
+        )
+    except Exception as e:
+        return f"Epic launch failed: {e}"
 
 def _schedule_daily_update(hour: int = 3, minute: int = 0) -> str:
     if is_windows(): return _schedule_windows(hour, minute)
@@ -812,15 +813,16 @@ def _schedule_daily_update(hour: int = 3, minute: int = 0) -> str:
 def _schedule_windows(hour: int, minute: int) -> str:
     task_name   = "JARVIS_GameUpdater"
     script_path = Path(__file__).resolve()
-    subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"], capture_output=True, **_CNW)
-    for extra in (["/RL", "HIGHEST", "/RU", "SYSTEM"], []):
-        cmd    = ["schtasks", "/Create", "/TN", task_name,
-                  "/TR", f'"{sys.executable}" "{script_path}" --scheduled',
-                  "/SC", "DAILY", "/ST", f"{hour:02d}:{minute:02d}", "/F", *extra]
-        result = subprocess.run(cmd, capture_output=True, text=True, **_CNW)
-        if result.returncode == 0:
-            return f"Daily game update scheduled at {hour:02d}:{minute:02d}."
-    return f"Scheduling failed: {result.stderr.strip()}"
+    subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"], capture_output=True, timeout=10, **_CNW)
+    cmd = [
+        "schtasks", "/Create", "/TN", task_name,
+        "/TR", f'"{sys.executable}" "{script_path}" --scheduled',
+        "/SC", "DAILY", "/ST", f"{hour:02d}:{minute:02d}", "/F",
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **_CNW)
+    if result.returncode == 0:
+        return f"Daily game update scheduled at {hour:02d}:{minute:02d}."
+    return f"Scheduling failed: {(result.stderr or result.stdout or '').strip()}"
 
 
 def _schedule_mac(hour: int, minute: int) -> str:
@@ -835,8 +837,8 @@ def _schedule_mac(hour: int, minute: int) -> str:
     <key>Label</key><string>com.jarvis.gameupdater</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{sys.executable}</string>
-        <string>{script_path}</string>
+        <string>{_xml_escape(sys.executable)}</string>
+        <string>{_xml_escape(str(script_path))}</string>
         <string>--scheduled</string>
     </array>
     <key>StartCalendarInterval</key>
@@ -848,9 +850,9 @@ def _schedule_mac(hour: int, minute: int) -> str:
 </dict></plist>"""
     try:
         plist_path.write_text(plist_content, encoding="utf-8")
-        subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
+        subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True, timeout=10)
         result = subprocess.run(["launchctl", "load", str(plist_path)],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=10)
         if result.returncode == 0:
             return f"Daily game update scheduled at {hour:02d}:{minute:02d} via launchd."
         return f"Scheduling failed: {result.stderr.strip()}"
@@ -861,15 +863,15 @@ def _schedule_mac(hour: int, minute: int) -> str:
 def _schedule_linux(hour: int, minute: int) -> str:
     script_path = Path(__file__).resolve()
     marker      = "# JARVIS_GameUpdater"
-    cron_entry  = f"{minute} {hour} * * * {sys.executable} {script_path} --scheduled  {marker}"
+    cron_entry  = f"{minute} {hour} * * * {shlex.quote(sys.executable)} {shlex.quote(str(script_path))} --scheduled  {marker}"
     try:
-        existing = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+        existing = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
         lines    = [l for l in existing.stdout.splitlines()
                     if marker not in l and str(script_path) not in l]
         lines.append(cron_entry)
         proc = subprocess.run(["crontab", "-"],
                               input="\n".join(lines) + "\n",
-                              text=True, capture_output=True)
+                              text=True, capture_output=True, timeout=10)
         if proc.returncode == 0:
             return f"Daily game update scheduled at {hour:02d}:{minute:02d} via cron."
         return f"Scheduling failed: {proc.stderr.strip()}"
@@ -881,24 +883,24 @@ def _cancel_scheduled_update() -> str:
     if is_windows():
         result = subprocess.run(
             ["schtasks", "/Delete", "/TN", "JARVIS_GameUpdater", "/F"],
-            capture_output=True, text=True, **_CNW
+            capture_output=True, text=True, timeout=10, **_CNW
         )
         return ("Scheduled update cancelled."
                 if result.returncode == 0 else "No scheduled update found.")
     if is_mac():
         plist_path = Path.home() / "Library" / "LaunchAgents" / "com.jarvis.gameupdater.plist"
         if plist_path.exists():
-            subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
+            subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True, timeout=10)
             plist_path.unlink()
             return "Scheduled update cancelled."
         return "No scheduled update found."
 
     try:
-        existing = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+        existing = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
         lines    = [l for l in existing.stdout.splitlines()
                     if "JARVIS_GameUpdater" not in l]
         subprocess.run(["crontab", "-"],
-                       input="\n".join(lines) + "\n", text=True)
+                       input="\n".join(lines) + "\n", text=True, timeout=10)
         return "Scheduled update cancelled."
     except Exception as e:
         return f"Cancel failed: {e}"
@@ -908,13 +910,12 @@ def _get_schedule_status() -> str:
     if is_windows():
         result = subprocess.run(
             ["schtasks", "/Query", "/TN", "JARVIS_GameUpdater", "/FO", "LIST"],
-            capture_output=True, text=True, **_CNW
+            capture_output=True, text=True, timeout=10, **_CNW
         )
         if result.returncode != 0:
             return "No scheduled game update found."
         for line in result.stdout.strip().splitlines():
-            if any(k in line for k in
-                   ("Next Run", "Sonraki", "Prochaine", "Próxima", "Nächste")):
+            if any(k in line for k in ("Next Run", "Prochaine", "Próxima", "Nächste")):
                 return f"Game update scheduled. {line.strip()}"
         return "Game update is scheduled."
     if is_mac():
@@ -924,7 +925,7 @@ def _get_schedule_status() -> str:
                 if plist_path.exists() else "No scheduled game update found.")
 
     try:
-        result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+        result = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
         if "JARVIS_GameUpdater" in result.stdout:
             for line in result.stdout.splitlines():
                 if "JARVIS_GameUpdater" in line:
@@ -936,12 +937,18 @@ def _get_schedule_status() -> str:
 
 def game_updater(parameters: dict, player=None, speak=None) -> str:
     p         = parameters or {}
-    action    = p.get("action",    "update").lower().strip()
-    platform  = p.get("platform",  "both").lower().strip()
-    game_name = (p.get("game_name") or "").strip() or None
-    app_id    = (p.get("app_id")    or "").strip() or None
-    hour      = int(p.get("hour",   3))
-    minute    = int(p.get("minute", 0))
+    action    = str(p.get("action") or "update").lower().strip()
+    platform  = str(p.get("platform") or "both").lower().strip()
+    game_name = str(p.get("game_name") or "").strip() or None
+    app_id    = str(p.get("app_id") or "").strip() or None
+    try:
+        hour = max(0, min(23, int(p.get("hour", 3) if p.get("hour") is not None else 3)))
+    except (TypeError, ValueError):
+        hour = 3
+    try:
+        minute = max(0, min(59, int(p.get("minute", 0) if p.get("minute") is not None else 0)))
+    except (TypeError, ValueError):
+        minute = 0
     shutdown  = str(p.get("shutdown_when_done", "false")).lower() == "true"
 
     results = []
@@ -1059,7 +1066,7 @@ if __name__ == "__main__":
         print(f"[GameUpdater] ✅ {result}")
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "game_updater",
     "description": "THE ONLY tool for ANY Steam or Epic Games request. Use for: installing, downloading, updating games, listing installed games, checking download status, scheduling updates. ALWAYS call directly for any Steam/Epic/game request. NEVER use browser_control or web_search for Steam/Epic.",

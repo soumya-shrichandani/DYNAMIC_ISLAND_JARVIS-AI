@@ -1,30 +1,23 @@
+import platform
+import shlex
 import subprocess
 import sys
 import json
 import re
+import tempfile
 import time
 from pathlib import Path
 
+from config import get_desktop_dir, get_user_name
+from core import gemini
+from core.undo_system import GLOBAL_UNDO
 
-def get_base_dir():
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-BASE_DIR           = get_base_dir()
-API_CONFIG_PATH    = BASE_DIR / "config" / "api_keys.json"
-from config import get_desktop_dir
 DESKTOP            = get_desktop_dir()
 MAX_BUILD_ATTEMPTS = 3
-# Model choice lives in core/gemini.py, and so does the timeout and the
-# fallback ladder. Writing a model name here is what left this file hanging
-# forever whenever that one alias was unwell.
-from core import gemini
-
-
-def _get_api_key() -> str:
-    from core.gemini import api_key
-    return api_key()
+_CNW: dict = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if platform.system() == "Windows" else {}
+)
 
 
 
@@ -42,9 +35,10 @@ def _get_gemini(tier: str = gemini.SMART):
 
 
 def _clean_code(text: str) -> str:
+    text = re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>", "", text or "")
     text = text.strip()
-    text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
-    text = re.sub(r"\n?```$", "", text)
+    text = re.sub(r"^```[a-zA-Z0-9_+-]*\r?\n?", "", text)
+    text = re.sub(r"\r?\n?```\s*$", "", text)
     return text.strip()
 
 
@@ -80,7 +74,27 @@ def _read_file(file_path: str) -> tuple[str, str]:
 def _save_file(path: Path, content: str) -> str:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        existed = path.exists()
+        previous: str | None = None
+        if existed:
+            try:
+                if path.stat().st_size <= 1_000_000:
+                    previous = path.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                previous = None
         path.write_text(content, encoding="utf-8")
+        if not existed:
+            GLOBAL_UNDO.push(
+                "code_write",
+                f"created {path.name}",
+                lambda p=path: (p.unlink(missing_ok=True) or True) if p.exists() else True,
+            )
+        elif previous is not None:
+            def _restore(p=path, prev=previous):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(prev, encoding="utf-8")
+                return True
+            GLOBAL_UNDO.push("code_edit", f"overwrote {path.name}", _restore)
         return f"Saved to: {path}"
     except Exception as e:
         return f"Could not save: {e}"
@@ -93,28 +107,28 @@ def _preview(code: str, lines: int = 10) -> str:
     return preview + suffix
 
 
-def _has_error(output: str) -> bool:
-    error_signals = ["error", "exception", "traceback", "syntaxerror",
-                     "nameerror", "typeerror", "stderr", "failed", "crash"]
-    return any(s in output.lower() for s in error_signals)
+def _has_error(returncode: int, output: str) -> bool:
+    if returncode != 0:
+        return True
+    low = (output or "").lower()
+    return any(s in low for s in ("traceback (most recent call last)", "syntaxerror:", "exception:"))
 
 
 def _take_screenshot() -> Path | None:
     try:
         import pyautogui
-        screenshot_path = Path.home() / "Desktop" / f"jarvis_debug_{int(time.time())}.png"
+        pyautogui.FAILSAFE = True
+        fd, tmp_name = tempfile.mkstemp(prefix="jarvis_debug_", suffix=".png")
+        import os
+        os.close(fd)
+        screenshot_path = Path(tmp_name)
         screenshot = pyautogui.screenshot()
         screenshot.save(str(screenshot_path))
-        print(f"[Code] 📸 Screenshot: {screenshot_path}")
+        print(f"[Code] Screenshot: {screenshot_path}")
         return screenshot_path
     except Exception as e:
-        print(f"[Code] ⚠️ Screenshot failed: {e}")
+        print(f"[Code] Screenshot failed: {e}")
         return None
-
-
-def _image_to_base64(path: Path) -> str:
-    import base64
-    return base64.b64encode(path.read_bytes()).decode("utf-8")
 
 
 _VALID_INTENTS = {"write", "edit", "explain", "run", "build", "screen_debug", "optimize"}
@@ -210,45 +224,48 @@ Fixed code:"""
     return _clean_code(response.text)
 
 
-def _run_file(path: Path, args: list, timeout: int) -> str:
+def _run_file(path: Path, args: list, timeout: int) -> tuple[int, str]:
     interpreters = {
         ".py":  [sys.executable],
         ".js":  ["node"],
         ".ts":  ["ts-node"],
         ".sh":  ["bash"],
-        ".ps1": ["powershell", "-File"],
+        ".ps1": ["powershell", "-NoProfile", "-File"],
         ".rb":  ["ruby"],
         ".php": ["php"],
     }
     interp = interpreters.get(path.suffix.lower())
     if not interp:
-        return f"No interpreter for {path.suffix}."
+        return -1, f"No interpreter for {path.suffix}."
 
     try:
         result = subprocess.run(
             interp + [str(path)] + (args or []),
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            timeout=timeout, cwd=str(path.parent)
+            timeout=timeout, cwd=str(path.parent),
+            **_CNW,
         )
         output = result.stdout.strip()
         error  = result.stderr.strip()
         parts  = []
         if output: parts.append(f"Output:\n{output}")
         if error:  parts.append(f"Stderr:\n{error}")
-        return "\n\n".join(parts) if parts else "Executed with no output."
+        text = "\n\n".join(parts) if parts else "Executed with no output."
+        return result.returncode, text
 
     except subprocess.TimeoutExpired:
-        return f"Timed out after {timeout}s."
+        return -1, f"Timed out after {timeout}s."
     except FileNotFoundError:
-        return f"Interpreter not found: {interp[0]}."
+        return -1, f"Interpreter not found: {interp[0]}."
     except Exception as e:
-        return f"Execution error: {e}"
+        return -1, f"Execution error: {e}"
 
 
 def _build(description, language, output_path, args, timeout, speak=None, player=None) -> str:
+    user = get_user_name()
     if not description:
-        return "Please describe what you want me to build, sir."
+        return f"Please describe what you want me to build, {user}."
 
     if player:
         player.write_log("[Code] Build started...")
@@ -257,7 +274,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
     try:
         code, path = _write(description, lang, output_path, player)
-        print(f"[Code] ✅ Written: {path}")
+        print(f"[Code] Written: {path}")
     except Exception as e:
         msg = f"Could not write initial code: {e}"
         if speak: speak(msg)
@@ -265,22 +282,22 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
     last_output = ""
     for attempt in range(1, MAX_BUILD_ATTEMPTS + 1):
-        print(f"[Code] 🔄 Attempt {attempt}/{MAX_BUILD_ATTEMPTS}")
+        print(f"[Code] Attempt {attempt}/{MAX_BUILD_ATTEMPTS}")
         if player:
             player.write_log(f"[Code] Attempt {attempt}...")
 
-        last_output = _run_file(path, args, timeout)
+        rc, last_output = _run_file(path, args, timeout)
 
-        if not _has_error(last_output):
+        if not _has_error(rc, last_output):
             msg = (
-                f"Build complete, sir. "
+                f"Build complete, {user}. "
                 f"The code is working after {attempt} attempt{'s' if attempt > 1 else ''}. "
                 f"Saved to {path}."
             )
             if speak: speak(msg)
             return f"{msg}\n\nOutput:\n{last_output}"
 
-        print(f"[Code] ⚠️ Error on attempt {attempt}, fixing...")
+        print(f"[Code] Error on attempt {attempt}, fixing...")
         if player:
             player.write_log(f"[Code] Fixing (attempt {attempt})...")
 
@@ -293,30 +310,32 @@ def _build(description, language, output_path, args, timeout, speak=None, player
             return msg
 
     msg = (
-        f"I was unable to build a working version after {MAX_BUILD_ATTEMPTS} attempts, sir. "
+        f"I was unable to build a working version after {MAX_BUILD_ATTEMPTS} attempts, {user}. "
         f"The last error was: {last_output[:200]}"
     )
     if speak: speak(msg)
     return f"{msg}\n\nLast code saved to: {path}"
 
 def _write_action(description, language, output_path, player) -> str:
+    user = get_user_name()
     if not description:
-        return "Please describe what you want me to write, sir."
+        return f"Please describe what you want me to write, {user}."
     if player:
         player.write_log("[Code] Writing code...")
     try:
         code, path = _write(description, language, output_path, player)
-        print(f"[Code] ✅ Written: {path}")
+        print(f"[Code] Written: {path}")
         return f"Code written. Saved to: {path}\n\nPreview:\n{_preview(code)}"
     except Exception as e:
         return f"Could not generate code: {e}"
 
 
 def _edit_action(file_path, instruction, player) -> str:
+    user = get_user_name()
     if not file_path:
-        return "Please provide a file path to edit, sir."
+        return f"Please provide a file path to edit, {user}."
     if not instruction:
-        return "Please describe what change to make, sir."
+        return f"Please describe what change to make, {user}."
 
     content, err = _read_file(file_path)
     if err:
@@ -344,17 +363,18 @@ Updated code:"""
         return f"Could not edit code: {e}"
 
     status = _save_file(Path(file_path), edited)
-    print(f"[Code] ✅ Edited: {file_path}")
+    print(f"[Code] Edited: {file_path}")
     return f"File edited. {status}\n\nPreview:\n{_preview(edited)}"
 
 
 def _explain_action(file_path, code, player) -> str:
+    user = get_user_name()
     if file_path and not code:
         code, err = _read_file(file_path)
         if err:
             return err
     if not code:
-        return "Please provide code or a file path to explain, sir."
+        return f"Please provide code or a file path to explain, {user}."
 
     if player:
         player.write_log("[Code] Analyzing code...")
@@ -371,30 +391,32 @@ Explanation:"""
 
     try:
         response = model.generate_content(prompt)
-        return response.text.strip()
+        return re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>", "", response.text or "").strip()
     except Exception as e:
         return f"Could not explain code: {e}"
 
 
 def _run_action(file_path, args, timeout, player) -> str:
+    user = get_user_name()
     if not file_path:
-        return "Please provide a file path to run, sir."
+        return f"Please provide a file path to run, {user}."
     p = Path(file_path)
     if not p.exists():
         return f"File not found: {file_path}"
     if player:
         player.write_log(f"[Code] Running {p.name}...")
-    return _run_file(p, args, timeout)
+    rc, output = _run_file(p, args, timeout)
+    return f"Exit code: {rc}\n{output}"
 
 
 def _optimize_action(file_path, code, language, output_path, player) -> str:
-
+    user = get_user_name()
     if file_path and not code:
         code, err = _read_file(file_path)
         if err:
             return err
     if not code:
-        return "Please provide code or a file path to optimize, sir."
+        return f"Please provide code or a file path to optimize, {user}."
 
     if player:
         player.write_log("[Code] Optimizing code...")
@@ -422,14 +444,13 @@ Optimized code:"""
     except Exception as e:
         return f"Could not optimize code: {e}"
 
-    # Kaydet
     if file_path:
         save_path = Path(file_path)
     else:
         save_path = _resolve_save_path(output_path, lang)
 
     status = _save_file(save_path, optimized)
-    print(f"[Code] ✅ Optimized: {save_path}")
+    print(f"[Code] Optimized: {save_path}")
 
     original_lines  = len(code.splitlines())
     optimized_lines = len(optimized.splitlines())
@@ -437,37 +458,33 @@ Optimized code:"""
 
     return (
         f"Code optimized. {status}\n"
-        f"Lines: {original_lines} → {optimized_lines} "
-        f"({'−' if diff > 0 else '+'}{abs(diff)} lines)\n\n"
+        f"Lines: {original_lines} -> {optimized_lines} "
+        f"({'-' if diff > 0 else '+'}{abs(diff)} lines)\n\n"
         f"Preview:\n{_preview(optimized)}"
     )
 
 
 def _screen_debug_action(description, file_path, player, speak=None) -> str:
-
+    user = get_user_name()
     if player:
         player.write_log("[Code] Taking screenshot for analysis...")
 
-    print("[Code] 📸 Capturing screen for debug...")
-
+    print("[Code] Capturing screen for debug...")
 
     screenshot_path = _take_screenshot()
     if not screenshot_path:
-        return "Could not take screenshot, sir. Please make sure PyAutoGUI is installed."
-
+        return f"Could not take screenshot, {user}. Please make sure PyAutoGUI is installed."
 
     file_content = ""
     if file_path:
         file_content, err = _read_file(file_path)
         if err:
-            print(f"[Code] ⚠️ Could not read file: {err}")
+            print(f"[Code] Could not read file: {err}")
 
     try:
         from google.genai import types
 
-        image_bytes  = screenshot_path.read_bytes()
-        image_base64 = _image_to_base64(screenshot_path)
-
+        image_bytes = screenshot_path.read_bytes()
         user_question = description or "What error or problem do you see on the screen? How can it be fixed?"
 
         context = ""
@@ -493,35 +510,19 @@ Be specific and actionable. If you see an error message, quote it exactly."""
 
         response = gemini.call(contents, tier=gemini.SMART, timeout_ms=45_000)
         if response is None:
-            return "Sir, I couldn't reach Gemini to analyse that screenshot."
+            return f"Couldn't reach Gemini to analyze that screenshot, {user}."
 
-        analysis = (response.text or "").strip()
-        print(f"[Code] ✅ Screen analysis complete")
-
-        try:
-            screenshot_path.unlink()
-        except Exception:
-            pass
-
-        if file_path and file_content:
-
-            code_match = re.search(r"```[a-zA-Z]*\n(.*?)```", analysis, re.DOTALL)
-            if code_match:
-                fixed_code = code_match.group(1).strip()
-                save_path  = Path(file_path)
-                _save_file(save_path, fixed_code)
-                analysis += f"\n\n✅ Fixed code has been saved to: {file_path}"
-                print(f"[Code] ✅ Fixed code saved: {file_path}")
-
+        analysis = re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>", "", response.text or "").strip()
+        print("[Code] Screen analysis complete")
         return analysis
 
     except Exception as e:
-
+        return f"Screen analysis failed: {e}"
+    finally:
         try:
-            screenshot_path.unlink()
+            screenshot_path.unlink(missing_ok=True)
         except Exception:
             pass
-        return f"Screen analysis failed: {e}"
 
 
 def code_helper(
@@ -545,18 +546,30 @@ def code_helper(
         timeout     : Execution timeout in seconds (default: 30)
     """
     p           = parameters or {}
-    action      = p.get("action", "auto").lower().strip()
-    description = p.get("description", "").strip()
-    language    = p.get("language", "python").strip()
-    output_path = p.get("output_path", "").strip()
-    file_path   = p.get("file_path", "").strip()
-    code        = p.get("code", "").strip()
-    args        = p.get("args", [])
-    timeout     = int(p.get("timeout", 30))
+    action      = str(p.get("action") or "auto").lower().strip()
+    description = str(p.get("description") or "").strip()
+    language    = str(p.get("language") or "python").strip()
+    output_path = str(p.get("output_path") or "").strip()
+    file_path   = str(p.get("file_path") or "").strip()
+    code        = str(p.get("code") or "").strip()
+    raw_args    = p.get("args", [])
+    if isinstance(raw_args, str):
+        try:
+            args = shlex.split(raw_args, posix=(platform.system() != "Windows"))
+        except ValueError:
+            args = raw_args.split()
+    elif isinstance(raw_args, list):
+        args = [str(a) for a in raw_args]
+    else:
+        args = []
+    try:
+        timeout = max(1, min(300, int(p.get("timeout", 30) or 30)))
+    except (TypeError, ValueError):
+        timeout = 30
 
     if action == "auto":
         action = _detect_intent(description, file_path, code)
-        print(f"[Code] 🤖 Auto-detected: {action}")
+        print(f"[Code] Auto-detected: {action}")
 
     if action == "write":
         return _write_action(description, language, output_path, player)
@@ -564,7 +577,7 @@ def code_helper(
     elif action == "edit":
         return _edit_action(
             file_path,
-            description or p.get("instruction", ""),
+            description or str(p.get("instruction") or ""),
             player
         )
 
@@ -587,20 +600,24 @@ def code_helper(
         return f"Unknown action: '{action}'. Use write, edit, explain, run, build, optimize, or screen_debug."
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "code_helper",
-    "description": "Writes, edits, explains, runs, or builds code files.",
+    "description": "Writes, edits, explains, runs, builds, optimizes, or screen-debugs code files.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "write | edit | explain | run | build | auto (default: auto)"
+                "description": "write | edit | explain | run | build | optimize | screen_debug | auto (default: auto)"
             },
             "description": {
                 "type": "STRING",
-                "description": "What the code should do or what change to make"
+                "description": "What the code should do or what change/question to handle"
+            },
+            "instruction": {
+                "type": "STRING",
+                "description": "Alias for edit change instruction"
             },
             "language": {
                 "type": "STRING",
@@ -612,15 +629,15 @@ TOOL = {
             },
             "file_path": {
                 "type": "STRING",
-                "description": "Path to existing file for edit/explain/run/build"
+                "description": "Path to existing file for edit/explain/run/build/optimize/screen_debug"
             },
             "code": {
                 "type": "STRING",
-                "description": "Raw code string for explain"
+                "description": "Raw code string for explain/optimize"
             },
             "args": {
                 "type": "STRING",
-                "description": "CLI arguments for run/build"
+                "description": "CLI arguments string for run/build"
             },
             "timeout": {
                 "type": "INTEGER",

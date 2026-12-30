@@ -1,72 +1,76 @@
 """
 JARVIS - Autonomous Routines & Briefings Engine
-Coordinates daily morning briefings, automated system diagnostics, and proactive check-ins.
+Coordinates daily morning briefings and automated system diagnostics.
 
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 """
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
-from typing import Any, Dict
 
 from actions.system_telemetry import get_telemetry_snapshot
-from actions.web_intel import get_live_weather, search_web
+from actions.weather_report import weather_action
+from actions.web_search import _ddg_news
+from config import get_user_name
+from core import outcome
 from core.action_registry import ToolExecutionResult
 
 
 def generate_morning_briefing(city: str = "") -> ToolExecutionResult:
-    """Compiles an elegant executive morning briefing."""
+    """Compiles a morning briefing using live weather, news, and hardware telemetry."""
+    user = get_user_name()
     now = datetime.now()
     time_str = now.strftime("%I:%M %p")
     date_str = now.strftime("%A, %B %d")
 
-    # Fetch weather
-    weather = get_live_weather(city)
-    w_desc = f"{weather['condition']}, {weather['temp_c']}°C"
+    wx_res = weather_action(city=str(city or "").strip())
+    w_desc = wx_res.message if wx_res.status == "done" else "Weather data currently unavailable."
 
-    # Fetch top headlines
-    news_items = search_web("top global news today", max_results=3)
-    headlines = [f"• {item['title']}" for item in news_items] if news_items else ["• Global communications nominal."]
+    try:
+        news_items = _ddg_news("top world news today", max_results=3) or []
+    except Exception:
+        news_items = []
+    headlines = [f"- {item.get('title', '').strip()}" for item in news_items if item.get("title")]
+    headline_block = outcome.untrusted("web", "\n".join(headlines)) if headlines else "- No headlines fetched right now."
 
-    # Telemetry snapshot
     tele = get_telemetry_snapshot()
     cpu_p = tele["cpu_percent"]
     ram_p = tele["ram_percent"]
 
     briefing = (
-        f"Good day, Sir. The current time is {time_str} on {date_str}.\n\n"
-        f"🌤️ Weather in {weather['location']}: {w_desc}.\n\n"
-        f"📰 Executive News Briefing:\n" + "\n".join(headlines) + "\n\n"
-        f"⚡ Hardware Status: CPU load is at {cpu_p}%, memory allocation is at {ram_p}%. "
-        f"All JARVIS subroutines are online and standing by."
+        f"Good day, {user}. It's {time_str} on {date_str}.\n\n"
+        f"Weather: {w_desc}\n\n"
+        f"News Briefing:\n{headline_block}\n\n"
+        f"Hardware Status: CPU load is at {cpu_p}%, RAM utilization is at {ram_p}%."
     )
 
     return ToolExecutionResult(
         status="done",
         message=briefing,
-        data={"time": time_str, "weather": weather, "headlines": headlines}
+        data={"time": time_str, "weather": wx_res.data, "headlines": headlines},
     )
 
 
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 
 
 def routines(routine_type: str, city: str = "") -> ToolExecutionResult:
-    """
-    Executes automated routines: 'morning_briefing', 'health_check'
-    """
-    r_type = routine_type.lower().strip()
+    """Executes automated routines: 'morning_briefing', 'health_check'."""
+    user = get_user_name()
+    r_type = str(routine_type or "").lower().strip()
     if r_type in ("morning_briefing", "briefing", "daily_summary"):
         return generate_morning_briefing(city)
     elif r_type in ("health_check", "diagnostic"):
         tele = get_telemetry_snapshot()
-        msg = f"System Diagnostic: CPU {tele['cpu_percent']}%, RAM {tele['ram_percent']}%, Disk free {tele['disk_free_gb']} GB. Systems fully optimal, Sir."
+        msg = (
+            f"System Diagnostic: CPU {tele['cpu_percent']}%, RAM {tele['ram_percent']}%, "
+            f"Disk free {tele['disk_free_gb']} GB. Ready, {user}."
+        )
         return ToolExecutionResult(status="done", message=msg, data=tele)
 
     return ToolExecutionResult(status="failed", message=f"Unknown routine type: '{routine_type}'")
@@ -74,7 +78,7 @@ def routines(routine_type: str, city: str = "") -> ToolExecutionResult:
 
 TOOL_DEFINITION = {
     "name": "routines",
-    "description": "Runs daily executive morning briefings, schedules, or comprehensive system health checks.",
+    "description": "Runs daily morning briefings or comprehensive system health checks.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

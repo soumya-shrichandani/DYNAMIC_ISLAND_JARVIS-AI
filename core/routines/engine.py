@@ -111,7 +111,7 @@ class RoutineEngine:
 
     # ── storage ──────────────────────────────────────────────────────────────
     def _load(self) -> dict:
-        from core.tasks.store import read_json
+        from core.atomic_io import read_json
         doc = read_json(self.path, None)
         if not isinstance(doc, dict):
             doc = {}
@@ -121,12 +121,13 @@ class RoutineEngine:
         return doc
 
     def _save(self) -> None:
-        from core.tasks.store import write_json
+        from core.atomic_io import write_json
         write_json(self.path, self._doc)
 
     @property
     def seeded(self) -> bool:
-        return bool(self._doc.get("seeded"))
+        with self._lock:
+            return bool(self._doc.get("seeded"))
 
     def mark_seeded(self) -> None:
         with self._lock:
@@ -135,9 +136,11 @@ class RoutineEngine:
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, daemon=True, name="routines")
-            self._thread.start()
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._loop, daemon=True, name="routines")
+                self._thread.start()
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -152,9 +155,10 @@ class RoutineEngine:
         starting: a reconnect is not a new morning. Coming up asleep (wake-word
         mode) skips the startup routines — a briefing then would be talking in
         its sleep."""
-        if self._session_at is None:
-            self._session_at = self._mono()
-            self._startup_awake = bool(awake)
+        with self._lock:
+            if self._session_at is None:
+                self._session_at = self._mono()
+                self._startup_awake = bool(awake)
         self._wake.set()
 
     def _loop(self) -> None:
@@ -227,9 +231,36 @@ class RoutineEngine:
             fields.pop("trigger", None)
             if "options" in fields:
                 r["options"] = {**(r.get("options") or {}), **dict(fields.pop("options") or {})}
-            for key in ("name", "text", "deliver", "agent", "minutes", "quiet", "enabled"):
-                if key in fields and fields[key] is not None:
-                    r[key] = fields[key]
+            if "name" in fields and fields["name"] is not None:
+                nm = " ".join(str(fields["name"]).split())[:80]
+                if not nm:
+                    raise ValueError("routine name cannot be empty")
+                r["name"] = nm
+            if "text" in fields and fields["text"] is not None:
+                tx = str(fields["text"]).strip()
+                if r.get("kind") != "builtin" and not tx:
+                    raise ValueError("a routine needs the text it says or the instruction it carries out")
+                r["text"] = tx
+            if "deliver" in fields and fields["deliver"] is not None:
+                dlv = str(fields["deliver"]).strip().lower()
+                if dlv not in ("voice", "panel", "silent"):
+                    raise ValueError("deliver must be one of: voice, panel, silent")
+                r["deliver"] = dlv
+            if "agent" in fields and fields["agent"] is not None:
+                ag = str(fields["agent"]).strip()
+                if not ag:
+                    raise ValueError("agent cannot be empty")
+                r["agent"] = ag
+            if "minutes" in fields and fields["minutes"] is not None:
+                try:
+                    mins = int(fields["minutes"])
+                except (TypeError, ValueError):
+                    raise ValueError("minutes must be an integer") from None
+                r["minutes"] = max(1, min(720, mins))
+            if "quiet" in fields and fields["quiet"] is not None:
+                r["quiet"] = bool(fields["quiet"])
+            if "enabled" in fields and fields["enabled"] is not None:
+                r["enabled"] = bool(fields["enabled"])
             if r["trigger"]["type"] == "time" and (not r["next_ts"] or fields.get("enabled")):
                 nxt = R.next_fire(r["trigger"]["rule"], self.local_dt(self._clock()))
                 if nxt is None:
@@ -258,7 +289,8 @@ class RoutineEngine:
         return self._fire(r, manual=True)
 
     def quiet_hours(self) -> str:
-        return self._doc.get("quiet_hours") or ""
+        with self._lock:
+            return self._doc.get("quiet_hours") or ""
 
     def set_quiet_hours(self, between: str) -> str:
         text = str(between or "").replace(" ", "")
@@ -266,6 +298,9 @@ class RoutineEngine:
             first, sep, last = text.partition("-")
             if not sep:
                 raise ValueError("quiet hours are 'HH:MM-HH:MM'")
+            start_t, end_t = R.parse_hhmm(first), R.parse_hhmm(last)
+            if start_t == end_t:
+                raise ValueError("quiet hours start and end cannot be the same")
             text = f"{R.hhmm(first)}-{R.hhmm(last)}"
         with self._lock:
             self._doc["quiet_hours"] = text
@@ -278,8 +313,22 @@ class RoutineEngine:
             return False
         first, _, last = q.partition("-")
         start, end = R.parse_hhmm(first), R.parse_hhmm(last)
+        if start == end:
+            return False
         now = (dt.hour, dt.minute)
         return start <= now < end if start < end else (now >= start or now < end)
+
+    def _end_of_quiet(self, dt: datetime) -> datetime:
+        from datetime import timedelta
+        q = self.quiet_hours()
+        if not q:
+            return dt
+        _, _, last = q.partition("-")
+        eh, em = R.parse_hhmm(last)
+        cand = dt.replace(hour=eh, minute=em, second=0, microsecond=0)
+        if cand <= dt:
+            cand += timedelta(days=1)
+        return cand
 
     def describe(self, r: dict) -> str:
         t = r["trigger"]
@@ -324,15 +373,22 @@ class RoutineEngine:
                 continue
             t = r["trigger"]["type"]
             if t == "startup":
-                if r["id"] in self._startup_done or self._session_at is None:
+                with self._lock:
+                    sess_at = self._session_at
+                    startup_awake = self._startup_awake
+                    already_done = r["id"] in self._startup_done
+                if already_done or sess_at is None:
                     continue
-                if not self._startup_awake:
-                    self._startup_done.add(r["id"])
+                if not startup_awake:
+                    with self._lock:
+                        self._startup_done.add(r["id"])
                 elif ready:
-                    self._startup_done.add(r["id"])
+                    with self._lock:
+                        self._startup_done.add(r["id"])
                     self._fire(r)
-                elif self._mono() - self._session_at > STARTUP_WINDOW:
-                    self._startup_done.add(r["id"])
+                elif self._mono() - sess_at > STARTUP_WINDOW:
+                    with self._lock:
+                        self._startup_done.add(r["id"])
                     self._log(f"[Routines] '{r['name']}' skipped: the assistant was not ready after start")
             elif t == "idle":
                 if not ready or (r["quiet"] and self.in_quiet(dt)):
@@ -340,10 +396,11 @@ class RoutineEngine:
                 trig = r["trigger"]
                 if idle < trig["minutes"] * 60:
                     continue
-                last = self._idle_last.get(r["id"])
-                if last is not None and self._mono() - last < trig["cooldown"] * 60:
-                    continue
-                self._idle_last[r["id"]] = self._mono()
+                with self._lock:
+                    last = self._idle_last.get(r["id"])
+                    if last is not None and self._mono() - last < trig["cooldown"] * 60:
+                        continue
+                    self._idle_last[r["id"]] = self._mono()
                 self._fire(r)
             elif t == "time":
                 self._tick_time(r, now, dt, ready and idle >= CALM_SECONDS)
@@ -357,6 +414,17 @@ class RoutineEngine:
             return
         late = now - nxt
         if r["quiet"] and self.in_quiet(dt):
+            if r["trigger"]["rule"].get("type") == "once":
+                # Defer quiet one-off routines until quiet hours end instead of deleting them.
+                defer_dt = self._end_of_quiet(dt)
+                with self._lock:
+                    live = self._find(r["id"])
+                    if live is not None:
+                        live["next_ts"] = defer_dt.timestamp()
+                        live["last_result"] = f"deferred until {defer_dt.strftime('%H:%M')} (quiet hours)"
+                        self._save()
+                self._log(f"[Routines] '{r['name']}' deferred until {defer_dt.strftime('%H:%M')} (quiet hours)")
+                return
             self._advance(r["id"], dt, note="held back by quiet hours")
             return
         if late > self.grace(r):

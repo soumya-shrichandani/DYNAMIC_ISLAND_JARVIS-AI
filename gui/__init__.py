@@ -1,8 +1,17 @@
 """
-JARVIS - GUI Interface Package
+JARVIS - GUI Interface Package (Dynamic Island Edition)
 # =========================================================================================
 # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
 # =========================================================================================
 """
-from gui.app_window import MainWindow
-from gui.floating_bot import FloatingBotWidget
+
+from __future__ import annotations
+
+__all__ = ["JarvisDynamicIsland"]
+
+
+def __getattr__(name: str):
+    if name == "JarvisDynamicIsland":
+        from gui.dynamic_island import JarvisDynamicIsland
+        return JarvisDynamicIsland
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

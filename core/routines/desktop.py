@@ -7,7 +7,6 @@ JARVIS, so nobody loses a morning briefing to an upgrade:
 
     opening      the startup briefing — on if the MORNING BRIEF switch was on
     check-in     the proactive check-in after 15 quiet minutes, at most every 20
-    news-watch   the topic watch, every 30 minutes
 
 They stay routines from then on: switch them off, move the briefing to 08:30,
 change its news topic or the check-in's subjects, by voice or from the panel.
@@ -49,11 +48,6 @@ def seed_defaults(engine, brief_enabled: bool) -> None:
         engine.add(name="Check-in", kind="builtin", builtin="checkin",
                    trigger={"type": "idle", "minutes": 15, "cooldown": 20}, system=True, quiet=True,
                    options={"focuses": list(DEFAULT_FOCUSES)})
-    if engine.find_builtin("news_watch") is None:
-        engine.add(name="News watch", kind="builtin", builtin="news_watch",
-                   trigger={"type": "time", "rule": {"type": "interval", "minutes": 30,
-                                                     "start": "00:00", "end": "23:59"}},
-                   system=True, quiet=True)
     engine.mark_seeded()
 
 
@@ -78,12 +72,14 @@ def attach(host, log=print):
 
 
 def engine():
-    return _engine
+    with _lock:
+        return _engine
 
 
 def set_builtin_enabled(name: str, enabled: bool) -> None:
     """The HUD's switch for a built-in routine (MORNING BRIEF) turned it on or off."""
-    eng = _engine
+    with _lock:
+        eng = _engine
     found = eng.find_builtin(name) if eng else None
     if found and bool(found["enabled"]) != bool(enabled):
         eng.update(found["id"], enabled=bool(enabled))
@@ -97,12 +93,16 @@ def mirror_brief_switch(enabled: bool) -> None:
 
 
 class CallbackHost:
-    """A host made of plain callables — what main.py hands to attach()."""
+    """A host made of plain callables — what core.engine hands to attach()."""
 
-    def __init__(self, ready, idle_seconds, say, prompt, builtin, log):
+    def __init__(self, ready, idle_seconds, say, prompt, builtin, log, start_task=None):
         self.ready, self.idle_seconds, self.say = ready, idle_seconds, say
         self.prompt, self.builtin, self.log = prompt, builtin, log
+        self._start_task = start_task
 
     def start_task(self, text, agent, minutes, deliver):
-        from core.tasks import desktop as tasks
-        tasks.ensure().start(text, agent=agent, minutes=minutes, deliver=deliver, origin="routine")
+        if callable(self._start_task):
+            return self._start_task(text, agent, minutes, deliver)
+        if callable(self.log):
+            self.log("[Routines] Background tasks are not enabled in Dynamic Island Edition.")
+        return None

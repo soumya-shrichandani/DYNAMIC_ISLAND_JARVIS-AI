@@ -9,6 +9,7 @@ Glassmorphism, neon luminescence, and dynamic palette presets.
 
 from __future__ import annotations
 
+import re
 from typing import Dict
 from PyQt6.QtGui import QColor
 
@@ -214,10 +215,40 @@ def set_active_theme(key: str) -> None:
         ACTIVE_THEME_KEY = key
 
 
+_RGBA_RE = re.compile(
+    r"^\s*rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_color(value: str, fallback: str = "#ffffff") -> QColor:
+    """Parses '#RRGGBB', '#RGB', '#RRGGBBAA', 'rgb(r,g,b)', or 'rgba(r,g,b,a)' safely into QColor."""
+    raw = str(value or "").strip()
+    m = _RGBA_RE.match(raw)
+    if m:
+        r = max(0, min(255, int(m.group(1))))
+        g = max(0, min(255, int(m.group(2))))
+        b = max(0, min(255, int(m.group(3))))
+        a_str = m.group(4)
+        if a_str is None:
+            a = 255
+        else:
+            a_val = float(a_str)
+            a = int(round(a_val * 255.0)) if a_val <= 1.0 else int(round(a_val))
+            a = max(0, min(255, a))
+        return QColor(r, g, b, a)
+
+    col = QColor(raw)
+    if col.isValid():
+        return col
+    fb = QColor(fallback)
+    return fb if fb.isValid() else QColor(255, 255, 255)
+
+
 def get_qcolor(color_name: str) -> QColor:
     theme = get_current_theme()
     val = theme.get(color_name, "#ffffff")
-    return QColor(val)
+    return parse_color(val, "#ffffff")
 
 
 def build_global_stylesheet() -> str:
@@ -295,9 +326,83 @@ def build_global_stylesheet() -> str:
         selection-color: #000000;
     }}
 
-    QLineEdit:focus, QTextEdit:focus {{
+    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus {{
         border: 1px solid {t['primary']};
         background-color: rgba(5, 16, 28, 0.95);
+    }}
+
+    QDialog, QMessageBox {{
+        background-color: {t['bg_dark']};
+        color: {t['text_main']};
+        border: 1px solid {t['border']};
+    }}
+
+    QMessageBox QLabel {{
+        background-color: transparent;
+        color: {t['text_main']};
+    }}
+
+    QMenu {{
+        background-color: {t['bg_dark']};
+        color: {t['text_main']};
+        border: 1px solid {t['border']};
+        border-radius: 8px;
+        padding: 4px;
+    }}
+
+    QMenu::item {{
+        background-color: transparent;
+        color: {t['text_main']};
+        padding: 6px 14px;
+        border-radius: 4px;
+    }}
+
+    QMenu::item:selected {{
+        background-color: {t['primary_dim']};
+        color: {t['primary']};
+    }}
+
+    QMenu::separator {{
+        height: 1px;
+        background-color: {t['border']};
+        margin: 4px 8px;
+    }}
+
+    QToolTip {{
+        background-color: {t['bg_dark']};
+        color: {t['text_main']};
+        border: 1px solid {t['border']};
+        padding: 4px 8px;
+        border-radius: 4px;
+    }}
+
+    QTableWidget {{
+        background-color: {t['bg_dark']};
+        color: {t['text_main']};
+        gridline-color: {t['border']};
+        border: 1px solid {t['border']};
+        border-radius: 6px;
+        selection-background-color: {t['primary_dim']};
+        selection-color: {t['text_main']};
+    }}
+
+    QTableWidget::item {{
+        background-color: transparent;
+        color: {t['text_main']};
+        padding: 4px 6px;
+    }}
+
+    QTableWidget::item:selected {{
+        background-color: {t['primary_dim']};
+        color: {t['primary']};
+    }}
+
+    QHeaderView::section {{
+        background-color: {t['bg_card']};
+        color: {t['primary']};
+        border: 1px solid {t['border']};
+        padding: 5px 8px;
+        font-weight: bold;
     }}
 
     QScrollBar:vertical {{
@@ -382,10 +487,19 @@ def build_global_stylesheet() -> str:
     }}
 
     QComboBox {{
-        background-color: rgba(3, 10, 18, 0.85);
+        background-color: {t['bg_dark']};
         color: {t['text_main']};
         border: 1px solid {t['border']};
         border-radius: 6px;
         padding: 5px 10px;
+    }}
+
+    QComboBox QAbstractItemView {{
+        background-color: {t['bg_dark']};
+        color: {t['text_main']};
+        border: 1px solid {t['border']};
+        selection-background-color: {t['primary_dim']};
+        selection-color: {t['primary']};
+        outline: none;
     }}
     """

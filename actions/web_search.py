@@ -1,16 +1,9 @@
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 #web_search.py
-import json
-import sys
 import threading
 import time
-from pathlib import Path
 
 # ── Gemini grounding quota circuit breaker ────────────────────────────────────
-# The google_search grounding tool has its own small quota, separate from plain
-# generation.  Once it is spent every call returns 429 — so retrying it at the
-# top of every search only adds a dead round-trip before the DDG fallback runs.
-# After a quota error, skip Gemini entirely for a cooldown period.
 _QUOTA_COOLDOWN_SEC  = 900          # 15 minutes
 _quota_blocked_until = 0.0
 _quota_lock          = threading.Lock()
@@ -64,34 +57,16 @@ def _run_bounded(fn, timeout: float, label: str = "task"):
         print(f"[WebSearch] {label} exceeded {timeout:.0f}s — moving on")
     return box[0]
 
-def _get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-
-BASE_DIR        = _get_base_dir()
-API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
-
-
-def _get_api_key() -> str:
-    from core.gemini import api_key
-    return api_key()
-
-
-
-def _gemini_search(query: str) -> str:
+def _gemini_search(query: str, timeout_ms: int = 30_000) -> str:
     if not _gemini_available():
         raise _QuotaCooldown("Gemini grounding is in quota cooldown")
 
     from core import gemini
 
-    # Grounded search reads a live page, so it gets a longer deadline than the
-    # default — but it still HAS one, and it still walks the fallback ladder.
     try:
         response = gemini.call(query, tier=gemini.SEARCH,
                                config={"tools": [{"google_search": {}}]},
-                               timeout_ms=30_000)
+                               timeout_ms=timeout_ms)
         if response is None:
             raise RuntimeError("every Gemini model on the ladder failed")
     except Exception as e:
@@ -99,9 +74,15 @@ def _gemini_search(query: str) -> str:
         raise
 
     text = ""
-    for part in response.candidates[0].content.parts:
-        if hasattr(part, "text") and part.text:
-            text += part.text
+    candidates = getattr(response, "candidates", None) or []
+    content = getattr(candidates[0], "content", None) if candidates else None
+    parts = getattr(content, "parts", None) or []
+    for part in parts:
+        pt = getattr(part, "text", None)
+        if pt:
+            text += pt
+    if not text:
+        text = getattr(response, "text", None) or ""
 
     text = text.strip()
     if not text:
@@ -130,9 +111,9 @@ def _get_ddgs():
 
 
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
-    DDGS = _get_ddgs()
     results = []
     try:
+        DDGS = _get_ddgs()
         with DDGS() as ddgs:
             for r in ddgs.text(query, max_results=max_results):
                 results.append({
@@ -141,15 +122,15 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
                     "url":     r.get("href",   ""),
                 })
     except Exception as e:
-        print(f"[WebSearch] ⚠️ DDG text() failed: {e}")
+        print(f"[WebSearch] DDG text() failed: {e}")
     return results
 
 
 def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     """DDG news search — returns actual articles, not website homepages."""
-    DDGS = _get_ddgs()
     results = []
     try:
+        DDGS = _get_ddgs()
         with DDGS() as ddgs:
             for r in ddgs.news(query, max_results=max_results):
                 results.append({
@@ -159,9 +140,7 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
                     "source":  r.get("source", ""),
                 })
     except Exception as e:
-        print(f"[WebSearch] ⚠️ DDG news() failed ({e}) — falling back to text search")
-    # Also covers the legacy-package case, where news() returns an empty list
-    # instead of raising.
+        print(f"[WebSearch] DDG news() failed ({e}) — falling back to text search")
     if not results:
         results = _ddg_search(query, max_results=max_results)
     return results
@@ -197,47 +176,6 @@ def _format_news(query: str, results: list[dict]) -> str:
             lines.append(f"   {r['url']}")
         lines.append("")
     return "\n".join(lines).strip()
-
-
-# ── Briefing helper ────────────────────────────────────────────────────────────
-
-def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
-    """
-    Fetches current headlines via Gemini grounded search.
-    Optimised for speed: minimal prompt + strict token cap.
-    Returns (headline_list, raw_text_for_display).
-    """
-    import re
-    from core import gemini
-
-    response = gemini.call(
-        f"Current world news: {n} headlines. Numbered list, titles only.",
-        tier=gemini.SEARCH,
-        config={"tools": [{"google_search": {}}]},
-        timeout_ms=30_000,
-    )
-    if response is None:
-        return [], ""
-
-    raw = ""
-    for part in response.candidates[0].content.parts:
-        if hasattr(part, "text") and part.text:
-            raw += part.text
-
-    headlines = []
-    for line in raw.strip().split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        # Only accept lines that begin with a number — skips preamble/closing sentences
-        if not re.match(r'^[\d]+[.\)\-]', line):
-            continue
-        clean = re.sub(r'^[\d]+[.\)\-]\s*', '', line)
-        clean = re.sub(r'^\*+\s*',          '', clean).strip()
-        if clean and len(clean) > 10:
-            headlines.append(clean)
-
-    return headlines[:n], raw.strip()
 
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
@@ -278,7 +216,7 @@ def _news(query: str) -> str:
         return text
 
     text = _run_bounded(
-        lambda: _gemini_search(gemini_query), timeout=6.0, label="Gemini news"
+        lambda: _gemini_search(gemini_query, timeout_ms=6_000), timeout=6.5, label="Gemini news"
     )
     if text and len(text) > 60:
         return text
@@ -325,11 +263,13 @@ def _compare(items: list[str], aspect: str) -> str:
         _log_gemini_failure("Gemini compare", e)
 
     all_results: dict[str, list] = {}
-    for item in items:
-        try:
-            all_results[item] = _ddg_search(f"{item} {aspect}", max_results=3)
-        except Exception:
-            all_results[item] = []
+    for item in items[:6]:
+        res = _run_bounded(
+            lambda it=item: _ddg_search(f"{it} {aspect}", max_results=3),
+            timeout=6.0,
+            label=f"DDG compare ({item})",
+        )
+        all_results[item] = res or []
 
     lines = [f"Comparison — {aspect.upper()}", "─" * 40]
     for item in items:
@@ -354,10 +294,16 @@ def web_search(
     session_memory=None,
 ) -> str:
     params = parameters or {}
-    query  = params.get("query", "").strip()
-    mode   = params.get("mode",  "search").lower().strip()
-    items  = params.get("items", [])
-    aspect = params.get("aspect", "general").strip() or "general"
+    query  = str(params.get("query") or "").strip()
+    mode   = str(params.get("mode") or "search").lower().strip()
+    raw_items = params.get("items")
+    if isinstance(raw_items, list):
+        items = [str(x).strip() for x in raw_items if str(x).strip()][:6]
+    elif isinstance(raw_items, str) and raw_items.strip():
+        items = [x.strip() for x in raw_items.split(",") if x.strip()][:6]
+    else:
+        items = []
+    aspect = str(params.get("aspect") or "general").strip() or "general"
 
     if not query and not items:
         return "Please provide a search query."
@@ -401,7 +347,7 @@ def web_search(
     return outcome.untrusted("web", found)
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "web_search",
     "description": "Searches the web. Use for ANY question about current facts, events, prices, or topics — always prefer this over guessing. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",

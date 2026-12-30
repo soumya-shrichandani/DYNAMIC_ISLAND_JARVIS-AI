@@ -51,6 +51,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -224,84 +225,31 @@ def spelling_variants(spoken: str) -> list[str]:
 # ─────────────────────────────────────────────────────────────────────────────
 #  This assistant's own processes — never a target
 # ─────────────────────────────────────────────────────────────────────────────
-_OWN_EXES: Optional[set[str]] = None
+_SELF_EXES: Optional[set[str]] = None
+_self_lock = threading.Lock()
 
 
 def own_exes(chain: Optional[set[int]] = None) -> set[str]:
-    """The executable files this assistant is running from, lowercased.
+    """The executable files belonging to the assistant and its CURRENT process tree.
 
-    Cached for the life of the process, because it cannot change: our own
-    binaries do not move while we are running out of them. That matters —
-    reading `.exe` for every process on the machine is most of the cost of
-    working out what is ours, and it should be paid once rather than on every
-    request to close something.
-    """
-    global _OWN_EXES
-    if _OWN_EXES is not None:
-        return _OWN_EXES
+    Caches ONLY fixed ancestor executables + sys.executable (via `self_exes()`).
+    Descendant executables are computed dynamically per call so launching an app
+    never permanently contaminates the protected set."""
+    found = set(self_exes())
     if not _PSUTIL:
-        _OWN_EXES = set()
-        return _OWN_EXES
-
-    # sys.executable goes in unconditionally, before anything is scanned.
-    #
-    # Everything else here depends on reading the process table, and a read can
-    # fail: AccessDenied on a process, a parent that exits mid-walk, a chain
-    # that comes back short. Every one of those failure modes silently SHRINKS
-    # the protected set, and the thing it can shrink away is the interpreter
-    # running this code.
-    #
-    # This one line cannot fail and cannot be raced. It was added after a
-    # regression run in which `close_app("python")` answered `status=done` —
-    # the guard held on every attempt to reproduce it, which is exactly why it
-    # needed a floor that does not depend on reproducing anything.
-    found: set[str] = set()
-    if sys.executable:
-        found.add(os.path.normcase(sys.executable))
-    for pid in (chain or _chain_pids()):
+        return found
+    for pid in (chain if chain is not None else _chain_pids()):
         try:
             exe = psutil.Process(pid).exe()
             if exe:
                 found.add(os.path.normcase(exe))
         except Exception:
-            # A permission error, or a process that exited between the two
-            # calls. Either way it is one fewer path to compare against.
             continue
-    _OWN_EXES = found
-    return _OWN_EXES
-
-
-_SELF_EXES: Optional[set[str]] = None
+    return found
 
 
 def _ancestor_pids() -> set[int]:
-    """This process and the ones it came from. NOT the ones it started.
-
-    THE DISTINCTION THIS EXISTS TO DRAW, AND WHAT IGNORING IT COST
-        `_chain_pids()` below answers "what must never be closed", and for that
-        question a descendant belongs in the set: a helper this process spawned
-        is the assistant's own machinery.
-
-        It is the wrong answer to a completely different question — "is this
-        process the assistant" — and the two were sharing one implementation.
-        Every application the assistant LAUNCHES becomes a descendant at the
-        instant it exists, so `open_app` and `browser_control` were making their
-        own results unreadable: the thing they had just started was classified
-        as us and hidden from every search meant to find it.
-
-        Measured, with nine live chrome.exe processes on screen: after the
-        assistant launched Chrome, `running("chrome")` returned nothing, the
-        browser tool reported `browser_running=false` about a browser the user
-        was looking at, and `screenview` refused to read the Chrome window on
-        the grounds that it was the assistant's own.
-
-        Worse than either, because `own_exes()` collects the EXECUTABLES of the
-        chain: one launch put chrome.exe into the set of "our own binaries", so
-        every other copy of Chrome on the machine became us too.
-
-    Ancestors stay in, and they earn it: the terminal that owns this process
-    kills it when it goes, so it is genuinely part of what the assistant is.
-    """
+    """This process and the ones it came from. NOT the ones it started."""
     pids = {os.getpid()}
     if not _PSUTIL:
         return pids
@@ -322,28 +270,26 @@ def _ancestor_pids() -> set[int]:
 def self_exes() -> set[str]:
     """The executables the assistant IS, lowercased — never the ones it starts.
 
-    The narrow twin of `own_exes()`. That one describes everything that must
-    survive a close request, which includes whatever this process spawned. This
-    one answers identity, so it is built from `_ancestor_pids()` and from
-    `sys.executable`, both of which are fixed for the life of the process and
-    neither of which can be contaminated by launching an application.
+    Built ONLY from `_ancestor_pids()` and `sys.executable`, both of which are
+    fixed for the life of the process and cannot be contaminated by launching apps.
     """
     global _SELF_EXES
-    if _SELF_EXES is not None:
-        return _SELF_EXES
-    found: set[str] = set()
-    if sys.executable:
-        found.add(os.path.normcase(sys.executable))
-    if _PSUTIL:
-        for pid in _ancestor_pids():
-            try:
-                exe = psutil.Process(pid).exe()
-                if exe:
-                    found.add(os.path.normcase(exe))
-            except Exception:
-                continue
-    _SELF_EXES = found
-    return _SELF_EXES
+    with _self_lock:
+        if _SELF_EXES is not None:
+            return set(_SELF_EXES)
+        found: set[str] = set()
+        if sys.executable:
+            found.add(os.path.normcase(sys.executable))
+        if _PSUTIL:
+            for pid in _ancestor_pids():
+                try:
+                    exe = psutil.Process(pid).exe()
+                    if exe:
+                        found.add(os.path.normcase(exe))
+                except Exception:
+                    continue
+        _SELF_EXES = found
+        return set(_SELF_EXES)
 
 
 def _chain_pids() -> set[int]:
@@ -441,26 +387,50 @@ def own_pids() -> set[int]:
 # ─────────────────────────────────────────────────────────────────────────────
 #  Window titles (used for matching and for saying what was closed)
 # ─────────────────────────────────────────────────────────────────────────────
-def _windows_by_pid() -> dict[int, list[str]]:
-    """pid -> visible top-level window titles, best effort, never raising.
+def _win32_user32():
+    """Returns a private 64-bit-safe user32 WinDLL with explicit argtypes/restype."""
+    import ctypes
+    from ctypes import wintypes
 
-    Only Windows is implemented natively. macOS and Linux fall back to process
-    names, which is enough to match and to close; titles there would each need
-    another external tool, and a missing tool must not be the difference
-    between closing the right application and the wrong one.
-    """
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    return user32, WNDENUMPROC
+
+
+def _windows_by_pid() -> dict[int, list[str]]:
+    """pid -> visible top-level window titles, best effort, never raising."""
     if _OS != "Windows":
         return {}
     try:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32, WNDENUMPROC = _win32_user32()
         titles: dict[int, list[str]] = {}
-
-        WNDENUMPROC = ctypes.WINFUNCTYPE(
-            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
-        )
 
         def _collect(hwnd, _lparam):
             if not user32.IsWindowVisible(hwnd):
@@ -556,7 +526,7 @@ def _score(query: str, process_name: str, titles: list[str]) -> int:
     # two-letter word is a coin toss wearing a score. See _MIN_PARTIAL.
     if len(query) < _MIN_PARTIAL:
         return 0
-    if stem.startswith(query) or query.startswith(stem):
+    if stem.startswith(query) or (len(stem) >= _MIN_PARTIAL and query.startswith(stem)):
         return _PREFIX
     if query in stem:
         return _CONTAINS
@@ -720,27 +690,16 @@ def wait_for_launch(spoken: str, before: set[int],
 # ─────────────────────────────────────────────────────────────────────────────
 def _post_close_windows(pid: int) -> int:
     """Ask each of a process's visible windows to close. Returns how many were
-    asked.
-
-    WM_CLOSE is what clicking the X does: the application decides what happens
-    next, which is what lets it put up "save your changes?" instead of losing
-    them. `psutil.terminate()` on Windows is TerminateProcess — an immediate
-    kill with no such chance — so it must never be the first thing tried on a
-    desktop application somebody is using.
-    """
+    asked."""
     if _OS != "Windows":
         return 0
     try:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32, WNDENUMPROC = _win32_user32()
         WM_CLOSE = 0x0010
         asked = 0
-
-        WNDENUMPROC = ctypes.WINFUNCTYPE(
-            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
-        )
 
         def _maybe_close(hwnd, _lparam):
             nonlocal asked
@@ -761,41 +720,13 @@ def _post_close_windows(pid: int) -> int:
 
 
 def request_close(match: Match, timeout: float = 6.0) -> tuple[bool, str]:
-    """Ask an application to close, politely, and report what actually happened.
-
-    -> (gone, detail). `detail` is a cause in plain words, for the model to
-    pass on; it is never a success message.
-
-    POLITE, AND ONLY POLITE
-        Windows gets WM_CLOSE — the X button. Everything else gets SIGTERM,
-        which desktop applications on macOS and Linux handle as "quit". Both
-        give the application its chance to object, and an application that
-        objects has a reason: an unsaved document, an upload in flight.
-
-        Nothing here escalates to a kill. Not being able to close something is
-        a sentence the user can act on; losing an hour of their work because
-        the assistant insisted is not. If they want it killed they can say so,
-        and that will be a different, louder tool than this one.
-
-    NEVER THE ASSISTANT
-        Guarded here as well as in the caller. This is the function that ends
-        processes, so the check belongs where the damage would be done rather
-        than only where it is decided.
-    """
-    # THREE CHECKS, DELIBERATELY OVERLAPPING.
-    #
-    # The first two ask the ranking and the process-tree map, and both of those
-    # are built from readings that can fail. The third asks a question with no
-    # moving parts: is this process running the same executable this code is
-    # running in? That needs no cache, no scan and no tree walk, so it is the
-    # one that still answers correctly when everything else has degraded.
-    #
-    # Overlapping guards on a function that ENDS PROCESSES is not redundancy to
-    # be tidied away later. A false negative here closes the assistant, or the
-    # user's editor, and there is no undo for that.
+    """Ask an application to close, politely, and report what actually happened."""
     if match.is_self or match.pid == os.getpid():
         return False, ("that is the assistant's own process, so nothing was "
                        "closed")
+    if not _PSUTIL:
+        return False, ("psutil is not installed, so applications cannot be "
+                       "found or closed - run: pip install psutil")
     if match.pid in own_pids():
         return False, ("that process belongs to the assistant, so nothing was "
                        "closed")
@@ -805,21 +736,11 @@ def request_close(match: Match, timeout: float = 6.0) -> tuple[bool, str]:
             return False, ("that is running the same program as the assistant "
                            "itself, so nothing was closed")
     except psutil.NoSuchProcess:
-        # Gone before we could look at it. That is NOT the same as this
-        # function having closed it, and reporting it as closed is how a
-        # transient process turned into `status=done closed=python` — a
-        # sentence that reads as the self-protection having failed.
         return False, ("that process had already exited before it could be "
                        "closed, so nothing was done to it")
     except Exception:
-        # Cannot read the executable. Refuse: an unknown target is not a
-        # target, and the cost of being wrong is one sentence rather than a
-        # process nobody meant to end.
         return False, ("this process cannot be inspected, so it was left "
                        "alone rather than closed on a guess")
-    if not _PSUTIL:
-        return False, ("psutil is not installed, so applications cannot be "
-                       "found or closed - run: pip install psutil")
 
     asked = _post_close_windows(match.pid)
     if asked == 0:
@@ -855,10 +776,8 @@ def _hwnds_for(pid: int) -> list[int]:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32, WNDENUMPROC = _win32_user32()
         found: list[int] = []
-        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
-                                         wintypes.LPARAM)
 
         def _collect(hwnd, _lparam):
             if user32.IsWindowVisible(hwnd):
@@ -876,23 +795,7 @@ def _hwnds_for(pid: int) -> list[int]:
 
 
 def focus(match: "Match") -> bool:
-    """Bring an already-running application to the front. -> did it work.
-
-    WHY OPENING SOMETHING THAT IS ALREADY OPEN IS NOT A NO-OP
-        "Open WhatsApp" when WhatsApp is running behind three other windows is
-        still a request to SEE WhatsApp. Reporting "it was already open" and
-        doing nothing is technically true and completely useless: nothing
-        changes on screen, and from the user's chair the assistant did not open
-        anything. That is exactly how this read when it shipped.
-
-        So the running case raises the window instead of reporting at it. This
-        is also what the operating system itself does when you click a taskbar
-        icon for a running app, which is the behaviour people already expect.
-
-    A process with no visible window — a background service, a tray-only app —
-    returns False rather than pretending, and the caller falls through to
-    launching it, which is what brings a tray app back.
-    """
+    """Bring an already-running application to the front. -> did it work."""
     if _OS == "Windows":
         hwnds = _hwnds_for(match.pid)
         if not hwnds:
@@ -901,29 +804,17 @@ def focus(match: "Match") -> bool:
             import ctypes
             from ctypes import wintypes
 
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32, _ = _win32_user32()
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentThreadId.argtypes = []
+            kernel32.GetCurrentThreadId.restype = wintypes.DWORD
             SW_RESTORE = 9
 
-            # WINDOWS REFUSES TO LET A BACKGROUND PROCESS STEAL FOCUS.
-            #
-            # SetForegroundWindow only succeeds when the calling process
-            # already owns the foreground — a rule that exists so a background
-            # program cannot yank the screen away mid-sentence. It is also
-            # exactly our situation: the user says "open WhatsApp" while
-            # working in something else, so the assistant is NOT in front and
-            # the call is refused. Seen directly in testing — the same code
-            # succeeded twelve times in a row with the HUD in front, and failed
-            # every time with another window focused.
-            #
-            # The documented way through is to borrow the foreground thread's
-            # input queue for the length of the call: while two threads share
-            # one queue, Windows treats them as the same context and allows the
-            # change. Attach, raise, detach.
             def _raise(hwnd) -> bool:
-                if user32.IsIconic(hwnd):
-                    user32.ShowWindow(hwnd, SW_RESTORE)
-                if user32.SetForegroundWindow(hwnd):
+                h = wintypes.HWND(int(hwnd))
+                if user32.IsIconic(h):
+                    user32.ShowWindow(h, SW_RESTORE)
+                if user32.SetForegroundWindow(h):
                     return True
 
                 fore = user32.GetForegroundWindow()
@@ -936,8 +827,8 @@ def focus(match: "Match") -> bool:
                 if not user32.AttachThreadInput(ours, their, True):
                     return False
                 try:
-                    user32.BringWindowToTop(hwnd)
-                    return bool(user32.SetForegroundWindow(hwnd))
+                    user32.BringWindowToTop(h)
+                    return bool(user32.SetForegroundWindow(h))
                 finally:
                     user32.AttachThreadInput(ours, their, False)
 
@@ -982,7 +873,7 @@ def focus(match: "Match") -> bool:
         pass
 
     for title in (match.titles or [match.label]):
-        if not title:
+        if not title or title.startswith("-"):
             continue
         try:
             r = subprocess.run(["wmctrl", "-a", title],

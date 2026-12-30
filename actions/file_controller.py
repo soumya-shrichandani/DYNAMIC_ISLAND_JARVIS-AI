@@ -11,9 +11,14 @@ try:
 except ImportError:
     _SEND2TRASH = False
 
-from core.undo import push_undo
+from config import get_desktop_dir as _get_desktop
+from core.undo_system import GLOBAL_UNDO
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
+
+
+def _push_undo(desc: str, fn) -> None:
+    GLOBAL_UNDO.push("file_controller", desc, fn)
 
 # Undo keeps a file's previous contents in memory so `write` can be reversed.
 # Above this size it does not — a 200 MB log would sit in RAM for the rest of
@@ -96,70 +101,69 @@ _SAFE_ROOTS: list[Path] = [
 ]
 
 def _is_safe_path(target: Path) -> bool:
-    """Full machine access across user drives; only guards core OS Windows directory."""
+    """Blocks OS system directories and sensitive credential/config files."""
     try:
-        resolved = str(target.resolve()).lower()
-        if resolved.startswith((r"c:\windows", "/system", "/bin", "/sbin", "/usr/bin")):
+        resolved = target.resolve()
+        low = str(resolved).replace("\\", "/").lower()
+        blocked_prefixes = [
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            os.environ.get("ProgramFiles", ""),
+            os.environ.get("ProgramFiles(x86)", ""),
+            "/system", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/etc", "/root", "/boot",
+        ]
+        for pref in blocked_prefixes:
+            if not pref:
+                continue
+            pnorm = str(pref).replace("\\", "/").lower().rstrip("/")
+            if low == pnorm or low.startswith(pnorm + "/"):
+                return False
+        ssh_dir = (Path.home() / ".ssh").resolve()
+        if resolved == ssh_dir or resolved.is_relative_to(ssh_dir):
+            return False
+        cfg_file = (Path(__file__).resolve().parent.parent / "config" / "config.json").resolve()
+        if resolved == cfg_file:
             return False
         return True
     except Exception:
         return False
 
-def _get_desktop() -> Path:
+
+def _user_shell_folder(win_key: str, fallback_name: str, xdg_env: str) -> Path:
     if _OS == "Windows":
         try:
             import winreg
             sub_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
-                val, _ = winreg.QueryValueEx(key, "Desktop")
+                val, _ = winreg.QueryValueEx(key, win_key)
                 resolved = Path(os.path.expandvars(val))
                 if resolved.exists():
                     return resolved
         except Exception:
             pass
-        od = Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop"))
+        od = Path(os.path.expandvars(rf"%USERPROFILE%\OneDrive\{fallback_name}"))
         if od.exists():
             return od
     elif _OS == "Linux":
-        xdg = os.environ.get("XDG_DESKTOP_DIR", "")
+        xdg = os.environ.get(xdg_env, "")
         if xdg and Path(xdg).exists():
             return Path(xdg)
-    return Path.home() / "Desktop"
+    return Path.home() / fallback_name
+
 
 def _get_downloads() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_DOWNLOAD_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Downloads"
+    return _user_shell_folder("{374DE290-123F-4565-9164-39C4925E467B}", "Downloads", "XDG_DOWNLOAD_DIR")
 
 def _get_documents() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_DOCUMENTS_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Documents"
+    return _user_shell_folder("Personal", "Documents", "XDG_DOCUMENTS_DIR")
 
 def _get_pictures() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_PICTURES_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Pictures"
+    return _user_shell_folder("My Pictures", "Pictures", "XDG_PICTURES_DIR")
 
 def _get_music() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_MUSIC_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Music"
+    return _user_shell_folder("My Music", "Music", "XDG_MUSIC_DIR")
 
 def _get_videos() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_VIDEOS_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Videos"
+    return _user_shell_folder("My Video", "Videos", "XDG_VIDEOS_DIR")
 
 
 def _resolve_path(raw: str) -> Path:
@@ -249,14 +253,19 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.exists()
         previous = None
+        undoable = True
         if existed:
             try:
-                previous = target.read_text(encoding="utf-8", errors="ignore")
+                if target.stat().st_size > _UNDO_CONTENT_LIMIT:
+                    undoable = False
+                else:
+                    previous = target.read_text(encoding="utf-8", errors="ignore")
             except Exception:
-                previous = None
+                undoable = False
         target.write_text(content, encoding="utf-8")
-        push_undo(f"created {target.name}",
-                  _undo_write(target, previous) if existed else _undo_create(target))
+        if undoable:
+            _push_undo(f"created {target.name}",
+                       _undo_write(target, previous) if existed else _undo_create(target))
         return f"File created: {target.name}"
     except Exception as e:
         return f"Could not create file: {e}"
@@ -274,7 +283,7 @@ def create_folder(path: str, name: str = "") -> str:
         # that was already there is not a change, and undoing it would delete a
         # directory the user has had for years.
         if not already:
-            push_undo(f"created folder {target.name}", _undo_create(target))
+            _push_undo(f"created folder {target.name}", _undo_create(target))
         return f"Folder created: {target.name}"
     except Exception as e:
         return f"Could not create folder: {e}"
@@ -300,8 +309,8 @@ def delete_file(path: str, name: str = "") -> str:
         original = target.resolve()
         result   = _safe_trash(target)
         if result.startswith("Moved to Trash"):
-            push_undo(f"deleted {original.name}",
-                      lambda p=original: _restore_from_trash(p))
+            _push_undo(f"deleted {original.name}",
+                       lambda p=original: _restore_from_trash(p))
         return result
 
     except PermissionError:
@@ -327,12 +336,16 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
 
         if dst.is_dir():
             dst = dst / src.name
+        if src.resolve() == dst.resolve():
+            return "Source and destination are the same path."
+        if src.is_dir() and dst.resolve().is_relative_to(src.resolve()):
+            return "Cannot move a folder into itself."
 
         dst.parent.mkdir(parents=True, exist_ok=True)
         origin = src.resolve()
         shutil.move(str(src), str(dst))
-        push_undo(f"moved {origin.name} to {dst.parent.name}/",
-                  _undo_move(origin, dst.resolve()))
+        _push_undo(f"moved {origin.name} to {dst.parent.name}/",
+                   _undo_move(origin, dst.resolve()))
         return f"Moved: {src.name} → {dst.parent.name}/"
 
     except Exception as e:
@@ -356,6 +369,10 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
 
         if dst.is_dir():
             dst = dst / src.name
+        if src.resolve() == dst.resolve():
+            return "Source and destination are the same path."
+        if src.is_dir() and dst.resolve().is_relative_to(src.resolve()):
+            return "Cannot copy a folder into itself."
 
         dst.parent.mkdir(parents=True, exist_ok=True)
 
@@ -374,7 +391,7 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
             else:
                 _copy.unlink()
             return f"Removed the copy in {_copy.parent.name}/."
-        push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
+        _push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
 
         return f"Copied: {src.name} → {dst.parent.name}/"
 
@@ -392,16 +409,20 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
             return f"Not found: {target.name}"
         if not new_name:
             return "No new name provided."
+        if "/" in new_name or "\\" in new_name or new_name in (".", "..") or ".." in Path(new_name).parts:
+            return "Invalid new name: path separators and '..' are not allowed."
 
         new_path = target.parent / new_name
+        if not _is_safe_path(new_path):
+            return f"Access denied: {new_path}"
         if new_path.exists():
             return f"A file named '{new_name}' already exists here."
 
         old_path = target.resolve()
         target.rename(new_path)
-        push_undo(f"renamed {old_path.name} to {new_name}",
-                  _undo_move(old_path, new_path.resolve()))
-        return f"Renamed: {target.name} → {new_name}"
+        _push_undo(f"renamed {old_path.name} to {new_name}",
+                   _undo_move(old_path, new_path.resolve()))
+        return f"Renamed: {target.name} -> {new_name}"
 
     except Exception as e:
         return f"Could not rename: {e}"
@@ -418,9 +439,10 @@ def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
         if not target.is_file():
             return f"Not a file: {target.name}"
 
-        content = target.read_text(encoding="utf-8", errors="ignore")
+        with open(target, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read(max_chars + 1)
         if len(content) > max_chars:
-            content = content[:max_chars] + f"\n\n[Truncated — {len(content)} total chars]"
+            content = content[:max_chars] + f"\n\n[Truncated at {max_chars} chars]"
         return content
 
     except Exception as e:
@@ -455,7 +477,7 @@ def write_file(path: str, name: str = "", content: str = "",
 
         action = "Appended to" if append else "Written to"
         if undoable:
-            push_undo(f"wrote to {target.name}", _undo_write(target, previous))
+            _push_undo(f"wrote to {target.name}", _undo_write(target, previous))
             return f"{action}: {target.name}"
         return (f"{action}: {target.name}. "
                 f"(Too large to keep a copy of the old contents, so this one "
@@ -505,7 +527,7 @@ def find_files(name: str = "", extension: str = "",
 
 
 def get_largest_files(path: str = "downloads", count: int = 10) -> str:
-    count = min(count, 50)  # maksimum 50
+    count = max(1, min(int(count or 10), 50))
     try:
         search_path = _resolve_path(path)
         if not _is_safe_path(search_path):
@@ -514,7 +536,14 @@ def get_largest_files(path: str = "downloads", count: int = 10) -> str:
             return f"Path not found: {path}"
 
         files = []
+        dir_count = 0
+        max_dirs = 500
         for item in search_path.rglob("*"):
+            if item.is_dir():
+                dir_count += 1
+                if dir_count > max_dirs:
+                    break
+                continue
             if item.is_file():
                 try:
                     files.append((item.stat().st_size, item))
@@ -619,7 +648,7 @@ def organize_desktop() -> str:
                     except Exception:
                         pass
                 return f"{restored} file(s) put back on the desktop."
-            push_undo(f"organized the desktop ({len(journal)} files)", _undo_organize)
+            _push_undo(f"organized the desktop ({len(journal)} files)", _undo_organize)
 
         result = f"Desktop organized: {len(moved)} files moved."
         if moved:
@@ -735,7 +764,7 @@ def file_controller(
         return f"File controller error ({action}): {e}"
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "file_controller",
     "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
@@ -762,13 +791,21 @@ TOOL = {
                 "type": "STRING",
                 "description": "Content for create_file/write"
             },
+            "append": {
+                "type": "BOOLEAN",
+                "description": "Append to file instead of overwriting (write action)"
+            },
             "name": {
                 "type": "STRING",
-                "description": "File name to search for"
+                "description": "File name to search for or target within path"
             },
             "extension": {
                 "type": "STRING",
                 "description": "File extension to search (e.g. .pdf)"
+            },
+            "max_results": {
+                "type": "INTEGER",
+                "description": "Maximum number of results for find (default: 20, max: 50)"
             },
             "count": {
                 "type": "INTEGER",

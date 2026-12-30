@@ -58,7 +58,7 @@ class ProactiveEngine:
         Build a context snapshot for Gemini.
         Rotates through three focus areas so proactive messages don't repeat.
         """
-        from memory.memory_manager import format_memory_for_prompt
+        from core.memory_matrix import GLOBAL_MEMORY
 
         now      = datetime.now()
         hour     = now.hour
@@ -70,7 +70,9 @@ class ProactiveEngine:
         elif 18 <= hour < 23:  period = "evening"
         else:                  period = "late night"
 
-        mem_str = format_memory_for_prompt(memory) or "(no stored user data)"
+        mem_str = GLOBAL_MEMORY.format_prompt_context() if not memory else str(memory)
+        if not mem_str:
+            mem_str = "(no stored user data)"
 
         # Rotating context focus (cycles every trigger)
         # (or through the routine's own list, when the check-in routine has one)

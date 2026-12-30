@@ -4,219 +4,259 @@ Full OS-level authority: Power operations, master volume, display brightness, wi
 media keys, screen capture, trash cleanup, and administrative system utilities.
 
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 """
 
 from __future__ import annotations
 
 import ctypes
-import os
 import platform
 import subprocess
-import sys
-import time
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict
+from typing import Optional
 
-from config import get_user_name
+from config import get_desktop_dir, get_user_name
 from core.action_registry import ToolExecutionResult
 from core.safety_gate import GLOBAL_SAFETY_GATE
 from core.undo_system import GLOBAL_UNDO
 
+_SYS = platform.system()
+_CNW: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if _SYS == "Windows" else {}
 
-def _set_volume_windows(level_percent: int) -> bool:
-    """Sets master system volume percentage (0 to 100) using pycaw or PowerShell."""
-    level = max(0, min(100, int(level_percent)))
+
+def _with_windows_endpoint_volume(fn):
+    """Runs `fn(endpoint)` with COM initialized and supports both old and new pycaw."""
+    comtypes = None
+    inited = False
     try:
+        import comtypes as _comtypes
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
-        volume.SetMasterVolumeLevelScalar(level / 100.0, None)
+        comtypes = _comtypes
+        try:
+            comtypes.CoInitialize()
+            inited = True
+        except OSError:
+            inited = False
+
+        speakers = AudioUtilities.GetSpeakers()
+        endpoint = getattr(speakers, "EndpointVolume", None)
+        if endpoint is None:
+            dev = getattr(speakers, "_dev", speakers)
+            interface = dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            endpoint = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
+        return fn(endpoint)
+    finally:
+        if inited and comtypes is not None:
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+def _set_volume_windows(level_percent: int) -> bool:
+    """Sets master system volume percentage (0 to 100) using pycaw or PowerShell."""
+    if _SYS != "Windows":
+        return False
+    level = max(0, min(100, int(level_percent)))
+    try:
+        _with_windows_endpoint_volume(lambda ep: ep.SetMasterVolumeLevelScalar(level / 100.0, None))
         return True
     except Exception:
-        # PowerShell Fallback calculation
+        # PowerShell fallback (avoids PowerShell's `1..0` counting 1 then 0 when level == 0)
         try:
-            cmd = f"""
-            $obj = New-Object -ComObject WScript.Shell
-            1..50 | ForEach-Object {{ $obj.SendKeys([char]174) }}
-            1..{int(level / 2)} | ForEach-Object {{ $obj.SendKeys([char]175) }}
-            """
-            subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, timeout=5)
-            return True
+            steps_up = int(round(level / 2))
+            up_part = (
+                f"1..{steps_up} | ForEach-Object {{ $obj.SendKeys([char]175) }}"
+                if steps_up > 0 else ""
+            )
+            cmd = (
+                "$obj = New-Object -ComObject WScript.Shell; "
+                "1..50 | ForEach-Object { $obj.SendKeys([char]174) }; "
+                f"{up_part}"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", cmd],
+                capture_output=True, timeout=8, **_CNW
+            )
+            return res.returncode == 0
         except Exception:
             return False
 
 
-def _get_volume_windows() -> int:
-    """Reads current master volume percentage."""
+def _get_volume_windows() -> Optional[int]:
+    """Reads current master volume percentage, or None on error."""
+    if _SYS != "Windows":
+        return None
     try:
-        from comtypes import CLSCTX_ALL
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
-        return int(round(volume.GetMasterVolumeLevelScalar() * 100))
+        scalar = _with_windows_endpoint_volume(lambda ep: ep.GetMasterVolumeLevelScalar())
+        return max(0, min(100, int(round(float(scalar) * 100))))
     except Exception:
-        return 50
+        return None
 
 
 def _set_brightness_windows(level_percent: int) -> bool:
     """Sets monitor display brightness on Windows (0 to 100) via WMI PowerShell."""
+    if _SYS != "Windows":
+        return False
     level = max(0, min(100, int(level_percent)))
     try:
         cmd = f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, {level})"
-        res = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, timeout=5)
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", cmd],
+            capture_output=True, timeout=8, **_CNW
+        )
         return res.returncode == 0
     except Exception:
         return False
 
 
-def _get_brightness_windows() -> int:
-    """Gets current monitor brightness."""
+def _get_brightness_windows() -> Optional[int]:
+    """Gets current monitor brightness percentage, or None on error."""
+    if _SYS != "Windows":
+        return None
     try:
         cmd = "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness).CurrentBrightness"
-        res = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=5)
-        return int(res.stdout.strip())
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", cmd],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=8, **_CNW
+        )
+        if res.returncode != 0 or not (res.stdout or "").strip():
+            return None
+        return max(0, min(100, int(res.stdout.strip().splitlines()[-1])))
     except Exception:
-        return 75
+        return None
 
 
 # =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
 # =========================================================================================
 
 
 def computer_control(command: str, value: int = 0, delay_seconds: int = 0) -> ToolExecutionResult:
-    """
-    Executes total computer hardware and operating system control.
+    """Executes computer hardware, audio, brightness, window, media, and power control."""
+    cmd = str(command or "").lower().strip()
+    user = get_user_name()
 
-    Commands supported:
-      - 'shutdown': Shuts down computer completely.
-      - 'restart': Restarts computer.
-      - 'cancel_shutdown': Aborts scheduled shutdown.
-      - 'sleep': Puts computer to sleep.
-      - 'lock_screen': Locks Windows workstation immediately.
-      - 'logoff': Signs out current user.
-      - 'set_volume': Sets master volume percentage (0 to 100).
-      - 'volume_up': Increases master volume by 10%.
-      - 'volume_down': Decreases master volume by 10%.
-      - 'get_volume': Reports current volume level.
-      - 'mute': Mutes audio output.
-      - 'unmute': Unmutes audio output.
-      - 'set_brightness': Adjusts screen brightness (0 to 100).
-      - 'get_brightness': Reports screen brightness.
-      - 'minimize_all': Minimizes all open windows (shows desktop).
-      - 'restore_windows': Restores minimized windows.
-      - 'take_screenshot': Takes desktop screenshot and saves to Desktop.
-      - 'empty_recycle_bin': Empties Windows Recycle Bin.
-      - 'media_play_pause': Toggles media playback.
-      - 'media_next': Skips to next track.
-      - 'media_prev': Returns to previous track.
-    """
-    cmd = command.lower().strip()
-    sys_name = platform.system()
+    try:
+        val = int(value) if value is not None else 0
+    except (TypeError, ValueError):
+        return ToolExecutionResult(status="failed", message=f"Invalid numeric value: {value!r}")
+
+    try:
+        delay = int(delay_seconds) if delay_seconds is not None else 0
+    except (TypeError, ValueError):
+        return ToolExecutionResult(status="failed", message=f"Invalid delay_seconds: {delay_seconds!r}")
+    if delay < 0:
+        return ToolExecutionResult(status="failed", message="delay_seconds cannot be negative.")
 
     # ── Master Audio Volume ──────────────────────────────────────────────────────
     if cmd == "set_volume":
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Direct volume control is currently supported on Windows here.")
+        target_vol = max(0, min(100, val))
         old_vol = _get_volume_windows()
-        success = _set_volume_windows(value)
-        if success:
-            GLOBAL_UNDO.push("volume_change", f"Volume set to {value}%", lambda: _set_volume_windows(old_vol))
-            return ToolExecutionResult(status="done", message=f"Master volume set to {value} percent, Sir.", data={"volume": value})
-        return ToolExecutionResult(status="unverified", message=f"Volume adjustment to {value} percent dispatched.")
+        if _set_volume_windows(target_vol):
+            if old_vol is not None:
+                GLOBAL_UNDO.push("volume_change", f"Volume set to {target_vol}%", lambda b=old_vol: _set_volume_windows(b))
+            return ToolExecutionResult(status="done", message=f"Master volume set to {target_vol} percent, {user}.", data={"volume": target_vol})
+        return ToolExecutionResult(status="failed", message=f"Could not set master volume to {target_vol} percent.")
 
     elif cmd == "get_volume":
         cur = _get_volume_windows()
-        return ToolExecutionResult(status="done", message=f"The current master volume is {cur} percent, Sir.", data={"volume": cur})
+        if cur is None:
+            return ToolExecutionResult(status="failed", message="Could not read the current master volume.")
+        return ToolExecutionResult(status="done", message=f"The current master volume is {cur} percent, {user}.", data={"volume": cur})
 
     elif cmd == "volume_up":
         cur = _get_volume_windows()
+        if cur is None:
+            return ToolExecutionResult(status="failed", message="Could not read the current master volume.")
         new_vol = min(100, cur + 10)
-        _set_volume_windows(new_vol)
-        return ToolExecutionResult(status="done", message=f"Volume increased to {new_vol} percent, Sir.", data={"volume": new_vol})
+        if not _set_volume_windows(new_vol):
+            return ToolExecutionResult(status="failed", message="Could not increase master volume.")
+        GLOBAL_UNDO.push("volume_change", f"Volume up to {new_vol}%", lambda b=cur: _set_volume_windows(b))
+        return ToolExecutionResult(status="done", message=f"Volume increased to {new_vol} percent, {user}.", data={"volume": new_vol})
 
     elif cmd == "volume_down":
         cur = _get_volume_windows()
+        if cur is None:
+            return ToolExecutionResult(status="failed", message="Could not read the current master volume.")
         new_vol = max(0, cur - 10)
-        _set_volume_windows(new_vol)
-        return ToolExecutionResult(status="done", message=f"Volume decreased to {new_vol} percent, Sir.", data={"volume": new_vol})
+        if not _set_volume_windows(new_vol):
+            return ToolExecutionResult(status="failed", message="Could not decrease master volume.")
+        GLOBAL_UNDO.push("volume_change", f"Volume down to {new_vol}%", lambda b=cur: _set_volume_windows(b))
+        return ToolExecutionResult(status="done", message=f"Volume decreased to {new_vol} percent, {user}.", data={"volume": new_vol})
 
     elif cmd in ("mute", "unmute"):
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Mute/unmute via computer_control is only supported on Windows.")
         try:
-            from comtypes import CLSCTX_ALL
-            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-            devices = AudioUtilities.GetSpeakers()
-            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            volume = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
-            volume.SetMute(1 if cmd == "mute" else 0, None)
+            _with_windows_endpoint_volume(lambda ep: ep.SetMute(1 if cmd == "mute" else 0, None))
             state_str = "muted" if cmd == "mute" else "unmuted"
-            return ToolExecutionResult(status="done", message=f"System audio {state_str}, Sir.")
+            return ToolExecutionResult(status="done", message=f"System audio {state_str}, {user}.")
         except Exception:
-            # Fallback media key
-            ctypes.windll.user32.keybd_event(0xAD, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xAD, 0, 2, 0)
-            return ToolExecutionResult(status="done", message="Master audio mute toggled, Sir.")
+            try:
+                ctypes.windll.user32.keybd_event(0xAD, 0, 0, 0)
+                ctypes.windll.user32.keybd_event(0xAD, 0, 2, 0)
+                return ToolExecutionResult(status="unverified", message="Sent mute toggle key, but could not verify mute state.")
+            except Exception as exc:
+                return ToolExecutionResult(status="failed", message=f"Could not change mute state: {exc}")
 
     # ── Display Brightness ───────────────────────────────────────────────────────
     elif cmd == "set_brightness":
-        ok = _set_brightness_windows(value)
-        if ok:
-            return ToolExecutionResult(status="done", message=f"Display brightness adjusted to {value} percent, Sir.", data={"brightness": value})
-        return ToolExecutionResult(status="unverified", message=f"Brightness set command to {value} percent dispatched.")
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Brightness control via computer_control is only supported on Windows.")
+        target_b = max(0, min(100, val))
+        if _set_brightness_windows(target_b):
+            return ToolExecutionResult(status="done", message=f"Display brightness adjusted to {target_b} percent, {user}.", data={"brightness": target_b})
+        return ToolExecutionResult(status="failed", message=f"Could not set display brightness to {target_b} percent.")
 
     elif cmd == "get_brightness":
         b = _get_brightness_windows()
-        return ToolExecutionResult(status="done", message=f"Screen brightness is currently at {b} percent, Sir.", data={"brightness": b})
+        if b is None:
+            return ToolExecutionResult(status="failed", message="Could not read screen brightness.")
+        return ToolExecutionResult(status="done", message=f"Screen brightness is currently at {b} percent, {user}.", data={"brightness": b})
 
     # ── Window & Desktop Control ────────────────────────────────────────────────
     elif cmd in ("minimize_all", "show_desktop"):
-        if sys_name == "Windows":
-            subprocess.run(["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).MinimizeAll()"], capture_output=True)
-            return ToolExecutionResult(status="done", message="All windows minimized. Showing desktop, Sir.")
-        return ToolExecutionResult(status="unverified", message="Show desktop dispatched.")
+        if _SYS == "Windows":
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).MinimizeAll()"],
+                capture_output=True, timeout=8, **_CNW
+            )
+            if res.returncode == 0:
+                return ToolExecutionResult(status="done", message=f"All windows minimized. Showing desktop, {user}.")
+            return ToolExecutionResult(status="failed", message="Could not minimize all windows.")
+        return ToolExecutionResult(status="failed", message="Minimize all is only supported on Windows here.")
 
     elif cmd in ("restore_windows", "unminimize_all"):
-        if sys_name == "Windows":
-            subprocess.run(["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).UndoMinimizeALL()"], capture_output=True)
-            return ToolExecutionResult(status="done", message="Windows restored to screen, Sir.")
-        return ToolExecutionResult(status="unverified", message="Restore windows dispatched.")
+        if _SYS == "Windows":
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).UndoMinimizeALL()"],
+                capture_output=True, timeout=8, **_CNW
+            )
+            if res.returncode == 0:
+                return ToolExecutionResult(status="done", message=f"Windows restored to screen, {user}.")
+            return ToolExecutionResult(status="failed", message="Could not restore windows.")
+        return ToolExecutionResult(status="failed", message="Restore windows is only supported on Windows here.")
 
     elif cmd == "lock_screen":
-        if sys_name == "Windows":
-            ctypes.windll.user32.LockWorkStation()
-            return ToolExecutionResult(status="done", message="Workstation locked securely, Sir.")
-        return ToolExecutionResult(status="failed", message="Lock screen supported on Windows.")
+        if _SYS == "Windows":
+            ok = bool(ctypes.windll.user32.LockWorkStation())
+            if ok:
+                return ToolExecutionResult(status="done", message=f"Workstation locked, {user}.")
+            return ToolExecutionResult(status="failed", message="Windows refused to lock the workstation.")
+        return ToolExecutionResult(status="failed", message="Lock screen is only supported on Windows here.")
 
     elif cmd == "take_screenshot":
-        desktop_dir = None
-        if sys_name == "Windows":
-            try:
-                import winreg
-                sub_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
-                    val, _ = winreg.QueryValueEx(key, "Desktop")
-                    candidate = Path(os.path.expandvars(val))
-                    if candidate.exists():
-                        desktop_dir = candidate
-            except Exception:
-                pass
-            if desktop_dir is None:
-                od = Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop"))
-                if od.exists():
-                    desktop_dir = od
-        if desktop_dir is None:
-            desktop_dir = Path.home() / "Desktop"
+        desktop_dir = get_desktop_dir()
         desktop_dir.mkdir(parents=True, exist_ok=True)
-
         filename = f"Screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
         filepath = desktop_dir / filename
-        saved = False
         try:
             import mss
             from PIL import Image
@@ -225,87 +265,88 @@ def computer_control(command: str, value: int = 0, delay_seconds: int = 0) -> To
                 sct_img = sct.grab(monitor)
                 img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
                 img.save(filepath, "PNG")
-                saved = True
         except Exception:
             try:
                 from PIL import ImageGrab
                 img = ImageGrab.grab()
                 img.save(filepath, "PNG")
-                saved = True
             except Exception as exc:
                 return ToolExecutionResult(status="failed", message=f"Screenshot error: {exc}")
 
-        if saved:
-            user = get_user_name()
-            return ToolExecutionResult(
-                status="done",
-                message=f"Got it {user}, screenshot saved to your Desktop as {filename}.",
-                data={"path": str(filepath)}
-            )
-        return ToolExecutionResult(status="failed", message="Unable to capture display screenshot.")
+        return ToolExecutionResult(
+            status="done",
+            message=f"Got it {user}, screenshot saved to your Desktop as {filename}.",
+            data={"path": str(filepath)},
+        )
 
     elif cmd == "empty_recycle_bin":
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Empty Recycle Bin is only supported on Windows.")
         try:
             cmd_ps = "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"
-            subprocess.run(["powershell", "-NoProfile", "-Command", cmd_ps], capture_output=True)
-            return ToolExecutionResult(status="done", message="Recycle Bin has been completely emptied, Sir.")
+            res = subprocess.run(["powershell", "-NoProfile", "-Command", cmd_ps], capture_output=True, timeout=15, **_CNW)
+            if res.returncode == 0:
+                return ToolExecutionResult(status="done", message=f"Recycle Bin emptied, {user}.")
+            return ToolExecutionResult(status="failed", message="Could not empty the Recycle Bin.")
         except Exception as exc:
             return ToolExecutionResult(status="failed", message=f"Could not empty Recycle Bin: {exc}")
 
     # ── Power Governance ────────────────────────────────────────────────────────
     elif cmd in ("shutdown", "restart", "reboot"):
-        # Confirm through Safety Gate
         action_word = "shutdown" if cmd == "shutdown" else "restart"
-        confirmed = GLOBAL_SAFETY_GATE.request_authorization(
-            title=f"Critical Action: System {action_word.title()}",
-            details=f"JARVIS is requesting authorization to {action_word} your computer."
-        )
-        if not confirmed:
-            return ToolExecutionResult(status="failed", message=f"System {action_word} aborted. Authorization denied or timed out.")
+        if GLOBAL_SAFETY_GATE.is_confirmation_enabled():
+            confirmed = GLOBAL_SAFETY_GATE.request_authorization(
+                title=f"Critical Action: System {action_word.title()}",
+                details=f"JARVIS is requesting authorization to {action_word} your computer."
+            )
+            if not confirmed:
+                return ToolExecutionResult(status="failed", message=f"System {action_word} aborted.")
 
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message=f"System {action_word} via computer_control is only supported on Windows.")
         flag = "/s" if cmd == "shutdown" else "/r"
-        t_delay = str(delay_seconds) if delay_seconds > 0 else "0"
-        subprocess.run(["shutdown", flag, "/t", t_delay], capture_output=True)
-        return ToolExecutionResult(
-            status="done",
-            message=f"System {action_word} sequence engaged. Goodbye, Sir."
-        )
+        res = subprocess.run(["shutdown", flag, "/t", str(delay)], capture_output=True, timeout=10, **_CNW)
+        if res.returncode == 0:
+            return ToolExecutionResult(status="done", message=f"System {action_word} scheduled in {delay}s, {user}.")
+        return ToolExecutionResult(status="failed", message=f"System {action_word} failed: {(res.stderr or b'').decode('utf-8', 'replace').strip()}")
 
     elif cmd in ("cancel_shutdown", "abort_shutdown"):
-        subprocess.run(["shutdown", "/a"], capture_output=True)
-        return ToolExecutionResult(status="done", message="Scheduled system shutdown sequence aborted, Sir.")
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Cancel shutdown is only supported on Windows.")
+        res = subprocess.run(["shutdown", "/a"], capture_output=True, timeout=10, **_CNW)
+        if res.returncode == 0:
+            return ToolExecutionResult(status="done", message=f"Scheduled shutdown aborted, {user}.")
+        return ToolExecutionResult(status="failed", message="No scheduled shutdown to abort (or access denied).")
 
     elif cmd in ("sleep", "hibernate"):
-        if sys_name == "Windows":
-            subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], capture_output=True)
-            return ToolExecutionResult(status="done", message="System entering sleep state, Sir.")
-        return ToolExecutionResult(status="unverified", message="Sleep dispatched.")
+        if _SYS == "Windows":
+            res = subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], capture_output=True, timeout=10, **_CNW)
+            if res.returncode == 0:
+                return ToolExecutionResult(status="done", message=f"System entering sleep state, {user}.")
+            return ToolExecutionResult(status="failed", message="Could not put system to sleep.")
+        return ToolExecutionResult(status="failed", message="Sleep is only supported on Windows here.")
 
     elif cmd in ("logoff", "signout"):
-        subprocess.run(["shutdown", "/l"], capture_output=True)
-        return ToolExecutionResult(status="done", message="Signing out current user session, Sir.")
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Logoff is only supported on Windows here.")
+        res = subprocess.run(["shutdown", "/l"], capture_output=True, timeout=10, **_CNW)
+        if res.returncode == 0:
+            return ToolExecutionResult(status="done", message=f"Signing out current user session, {user}.")
+        return ToolExecutionResult(status="failed", message="Could not sign out.")
 
     # ── Media Player Keys ───────────────────────────────────────────────────────
-    elif cmd == "media_play_pause":
-        if sys_name == "Windows":
-            ctypes.windll.user32.keybd_event(0xB3, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB3, 0, 2, 0)
-            return ToolExecutionResult(status="done", message="Media playback toggled, Sir.")
-        return ToolExecutionResult(status="unverified", message="Media play/pause dispatched.")
-
-    elif cmd == "media_next":
-        if sys_name == "Windows":
-            ctypes.windll.user32.keybd_event(0xB0, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB0, 0, 2, 0)
-            return ToolExecutionResult(status="done", message="Track skipped to next, Sir.")
-        return ToolExecutionResult(status="unverified", message="Media next dispatched.")
-
-    elif cmd == "media_prev":
-        if sys_name == "Windows":
-            ctypes.windll.user32.keybd_event(0xB1, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB1, 0, 2, 0)
-            return ToolExecutionResult(status="done", message="Returning to previous track, Sir.")
-        return ToolExecutionResult(status="unverified", message="Media previous dispatched.")
+    elif cmd in ("media_play_pause", "media_next", "media_prev"):
+        if _SYS != "Windows":
+            return ToolExecutionResult(status="failed", message="Media key dispatch here is only supported on Windows.")
+        vk_map = {
+            "media_play_pause": (0xB3, f"Media playback toggled, {user}."),
+            "media_next": (0xB0, f"Track skipped to next, {user}."),
+            "media_prev": (0xB1, f"Returning to previous track, {user}."),
+        }
+        vk, msg = vk_map[cmd]
+        ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+        return ToolExecutionResult(status="done", message=msg)
 
     return ToolExecutionResult(status="failed", message=f"Unrecognized computer control command: '{command}'")
 
@@ -333,7 +374,7 @@ TOOL_DEFINITION = {
             },
             "delay_seconds": {
                 "type": "INTEGER",
-                "description": "Delay in seconds before shutdown or restart"
+                "description": "Delay in seconds before shutdown or restart (must be >= 0)"
             }
         },
         "required": ["command"]

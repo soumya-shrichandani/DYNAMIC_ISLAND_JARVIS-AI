@@ -88,6 +88,7 @@ import os
 import platform
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
@@ -763,16 +764,84 @@ def all_windows() -> list[tuple[str, str]]:
         return []
 
 
+def _win32_user32():
+    """Returns a private 64-bit-safe user32 WinDLL with explicit argtypes/restype."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    return user32, WNDENUMPROC
+
+
+def _scale_for_hwnd(hwnd: Any, fallback_scale: float) -> float:
+    """Per-monitor DPI scale via GetDpiForWindow / GetDpiForMonitor when logical != physical space."""
+    if _OS != "windows" or not hwnd:
+        return fallback_scale
+    if abs(fallback_scale - 1.0) <= 0.01:
+        return fallback_scale
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        h = wintypes.HWND(int(hwnd))
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_dpi_win = getattr(user32, "GetDpiForWindow", None)
+        if get_dpi_win is not None:
+            get_dpi_win.argtypes = [wintypes.HWND]
+            get_dpi_win.restype = wintypes.UINT
+            dpi = int(get_dpi_win(h) or 0)
+            if dpi > 0:
+                return 96.0 / float(dpi)
+
+        monitor_from_win = getattr(user32, "MonitorFromWindow", None)
+        if monitor_from_win is not None:
+            monitor_from_win.argtypes = [wintypes.HWND, wintypes.DWORD]
+            monitor_from_win.restype = wintypes.HMONITOR
+            hmon = monitor_from_win(h, 2)  # MONITOR_DEFAULTTONEAREST
+            if hmon:
+                shcore = ctypes.WinDLL("shcore", use_last_error=True)
+                shcore.GetDpiForMonitor.argtypes = [
+                    wintypes.HMONITOR,
+                    ctypes.c_int,
+                    ctypes.POINTER(wintypes.UINT),
+                    ctypes.POINTER(wintypes.UINT),
+                ]
+                shcore.GetDpiForMonitor.restype = ctypes.c_long
+                dpi_x = wintypes.UINT(0)
+                dpi_y = wintypes.UINT(0)
+                if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) == 0 and dpi_x.value > 0:
+                    return 96.0 / float(dpi_x.value)
+    except Exception:
+        pass
+    return fallback_scale
+
+
 def _all_windows_windows() -> list[tuple[str, str]]:
     import ctypes
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
+    user32, callback = _win32_user32()
     found: list[tuple[str, str]] = []
     names: dict[int, str] = {}
-
-    callback = ctypes.WINFUNCTYPE(
-        ctypes.c_bool, ctypes.c_int, ctypes.POINTER(ctypes.c_int))
 
     def visit(hwnd, _param):
         try:
@@ -800,7 +869,7 @@ def _all_windows_windows() -> list[tuple[str, str]]:
             pass
         return True
 
-    user32.EnumWindows(callback(visit), None)
+    user32.EnumWindows(callback(visit), 0)
     return found
 
 
@@ -853,7 +922,7 @@ def _foreground_windows() -> tuple[str, str, int, Any]:
     import ctypes
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
+    user32, _ = _win32_user32()
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return "", "", 0, None
@@ -927,27 +996,18 @@ def _scan_windows(hwnd: Any, scale: float, deadline: float) -> list[Element]:
     out: list[Element] = []
     # Breadth first, so that when the budget runs out what we have is the
     # shallow, big, obvious controls rather than one deep branch of a sidebar.
-    frontier: list[tuple[Any, int]] = [(root, 0)]
+    frontier: deque[tuple[Any, int]] = deque([(root, 0)])
 
     visited = 0
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
             raise TimeoutError("accessibility scan exceeded its budget")
 
-        # Let everything else breathe, every so often.
-        #
-        # A tree walk is hundreds of cross-process calls in a tight Python loop,
-        # and this runs on a worker thread inside an application that is also
-        # streaming audio and animating a face at fifty frames a second. Without
-        # a yield the walk holds the interpreter for as long as it runs and the
-        # user hears it: the voice stutters and the HUD goes stiff. Sleeping for
-        # a millisecond every fiftieth node costs a few milliseconds per scan and
-        # gives the audio thread its turn.
         visited += 1
         if visited % 50 == 0:
             time.sleep(0.001)
 
-        node, depth = frontier.pop(0)
+        node, depth = frontier.popleft()
         try:
             children = node.children() if depth < MAX_DEPTH else []
         except Exception:
@@ -1150,13 +1210,13 @@ def _scan_mac(pid: int, deadline: float) -> tuple[list[Element], str]:
 
     out: list[Element] = []
     title = ""
-    frontier: list[tuple[Any, int]] = [(app, 0)]
+    frontier: deque[tuple[Any, int]] = deque([(app, 0)])
 
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
             raise TimeoutError("accessibility scan exceeded its budget")
 
-        node, depth = frontier.pop(0)
+        node, depth = frontier.popleft()
         el, node_title = _element_from_ax(AS, node, len(out), depth)
         if el is not None:
             out.append(el)
@@ -1265,13 +1325,13 @@ def _scan_linux(window: Any, deadline: float) -> list[Element]:
         raise RuntimeError("no active window is exposed through AT-SPI")
 
     out: list[Element] = []
-    frontier: list[tuple[Any, int]] = [(window, 0)]
+    frontier: deque[tuple[Any, int]] = deque([(window, 0)])
 
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
             raise TimeoutError("accessibility scan exceeded its budget")
 
-        node, depth = frontier.pop(0)
+        node, depth = frontier.popleft()
         el = _element_from_atspi(pyatspi, node, len(out), depth)
         if el is not None:
             out.append(el)
@@ -1408,17 +1468,27 @@ def _scan_ocr(monitor: dict, deadline: float) -> list[Element]:
         raise TimeoutError("OCR exceeded its budget before it started")
 
     result = engine(np.array(image))
-    # RapidOCR returns (results, elapsed); PaddleOCR returns a nested list. The
-    # shapes differ, the useful part does not: a box and a string.
-    rows = result[0] if isinstance(result, tuple) else result
-    if rows and isinstance(rows[0], list) and rows and not isinstance(rows[0][0], (list, tuple)):
-        rows = rows
+    # RapidOCR returns (results, elapsed); PaddleOCR returns [[(box, (text, conf)), ...]] or [None].
+    if isinstance(result, tuple):
+        rows = result[0]
+    elif isinstance(result, list) and len(result) == 1 and isinstance(result[0], (list, type(None))):
+        rows = result[0]
+    else:
+        rows = result
+    if not rows:
+        return []
 
     out: list[Element] = []
-    for row in rows or []:
+    for row in rows:
         try:
+            if not row or len(row) < 2:
+                continue
             box, text = row[0], row[1]
+            if not box:
+                continue
             if isinstance(text, (list, tuple)):
+                if not text:
+                    continue
                 text = text[0]
             text = str(text or "").strip()
             if not text:
@@ -1655,19 +1725,17 @@ def monitor_rect(view: Optional["View"] = None) -> dict:
 
 
 def capture(monitor: Optional[dict] = None) -> tuple[Any, dict, float]:
-    """(PIL image, monitor rectangle, image pixels per mouse unit).
-
-    The third value is the whole DPI story for pictures: multiply a mouse
-    coordinate by it to find the pixel, divide a pixel by it to find where to
-    click. It is read off the capture itself, so it is right on a Retina panel,
-    on a 150% Windows display and on a plain monitor without knowing which.
-    """
+    """(PIL image, monitor rectangle, image pixels per mouse unit)."""
+    if not (_HAS_MSS and _HAS_PIL):
+        raise RuntimeError("screen capture needs mss and pillow")
     import PIL.Image
 
     monitor = dict(monitor or monitor_rect())
+    if int(monitor.get("width") or 0) <= 0 or int(monitor.get("height") or 0) <= 0:
+        raise RuntimeError("no valid monitor available for screen capture")
     with _mss() as sct:
-        shot = sct.grab({"left": monitor["left"], "top": monitor["top"],
-                         "width": monitor["width"], "height": monitor["height"]})
+        shot = sct.grab({"left": int(monitor["left"]), "top": int(monitor["top"]),
+                         "width": int(monitor["width"]), "height": int(monitor["height"])})
     image = PIL.Image.frombytes("RGB", shot.size, shot.rgb)
     px = (image.width / float(monitor["width"])) if monitor["width"] else 1.0
     return image, monitor, (px if px > 0 else 1.0)
@@ -1754,9 +1822,9 @@ def _x11_pid(disp: Any, window: Any) -> int:
     window inside it."""
     from Xlib import X
     atom = disp.intern_atom("_NET_WM_PID")
-    frontier = [(window, 0)]
+    frontier = deque([(window, 0)])
     while frontier:
-        win, depth = frontier.pop(0)
+        win, depth = frontier.popleft()
         try:
             prop = win.get_full_property(atom, X.AnyPropertyType)
             if prop is not None and len(prop.value):
@@ -1809,11 +1877,7 @@ def window_pid_at(x: int, y: int) -> int:
         if _OS == "windows":
             import ctypes
             from ctypes import wintypes
-            # A private handle on user32, so the prototypes set here never
-            # leak into anybody else's calls through the shared windll object.
-            user32 = ctypes.WinDLL("user32")
-            user32.WindowFromPoint.argtypes = [wintypes.POINT]
-            user32.WindowFromPoint.restype = wintypes.HWND
+            user32, _ = _win32_user32()
             hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
             if not hwnd:
                 return 0
@@ -1852,11 +1916,9 @@ def own_window_rects() -> list[tuple[int, int, int, int]]:
         if _OS == "windows":
             import ctypes
             from ctypes import wintypes
-            user32 = ctypes.WinDLL("user32")
-            scale = _physical_to_logical()
+            user32, callback = _win32_user32()
+            base_scale = _physical_to_logical()
             found: list[tuple[int, int, int, int]] = []
-            callback = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND,
-                                          wintypes.LPARAM)
 
             def visit(hwnd, _param):
                 try:
@@ -1870,6 +1932,7 @@ def own_window_rects() -> list[tuple[int, int, int, int]]:
                     if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                         w, h = rect.right - rect.left, rect.bottom - rect.top
                         if w > 0 and h > 0:
+                            scale = _scale_for_hwnd(hwnd, base_scale)
                             found.append((int(rect.left * scale), int(rect.top * scale),
                                           int(w * scale), int(h * scale)))
                 except Exception:
@@ -1910,9 +1973,9 @@ def _foreground_rect(handle: Any, pid: int, scale: float) -> tuple[int, int, int
         if _OS == "windows" and handle:
             import ctypes
             from ctypes import wintypes
+            user32, _ = _win32_user32()
             rect = wintypes.RECT()
-            if ctypes.WinDLL("user32").GetWindowRect(wintypes.HWND(int(handle)),
-                                                     ctypes.byref(rect)):
+            if user32.GetWindowRect(wintypes.HWND(int(handle)), ctypes.byref(rect)):
                 w, h = rect.right - rect.left, rect.bottom - rect.top
                 if w > 0 and h > 0:
                     return (int(round(rect.left * scale)), int(round(rect.top * scale)),
@@ -1997,6 +2060,7 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
     bounds = _logical_screen()
 
     app, title, pid, handle = _foreground()
+    scale = _scale_for_hwnd(handle, scale)
     view = View(os_name=_OS, app=app, title=title, pid=pid, bounds=bounds)
     # Carried by every reading, including the ones that return early, because
     # "is the right thing open somewhere" has to stay answerable even when the
@@ -2047,6 +2111,8 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
             if _OS == "windows" and _HAS_PYWINAUTO and handle:
                 elements = _scan_windows(handle, scale, deadline)
                 view.source = "uia"
+            elif _OS == "windows" and _HAS_PYWINAUTO and not handle:
+                reason = "no active foreground window to inspect"
             elif _OS == "mac" and _HAS_PYOBJC and pid:
                 elements, ax_title = _scan_mac(pid, deadline)
                 view.source = "ax"

@@ -55,15 +55,20 @@ def _fetch_open_meteo(city: str) -> str | None:
     data = wx.json()
     cur = data.get("current", {})
     daily = data.get("daily", {})
-    temp = cur.get("temperature_2m", "?")
-    feels = cur.get("apparent_temperature", temp)
-    hum = cur.get("relative_humidity_2m", "?")
-    wind = cur.get("wind_speed_10m", "?")
-    hi = (daily.get("temperature_2m_max") or ["?"])[0]
-    lo = (daily.get("temperature_2m_min") or ["?"])[0]
+    temp = cur.get("temperature_2m")
+    feels = cur.get("apparent_temperature") if cur.get("apparent_temperature") is not None else temp
+    hum = cur.get("relative_humidity_2m")
+    wind = cur.get("wind_speed_10m")
+    hi = (daily.get("temperature_2m_max") or [None])[0]
+    lo = (daily.get("temperature_2m_min") or [None])[0]
+    temp_str = f"{temp}°C" if temp is not None else "unavailable temperature"
+    feels_str = f" (feels like {feels}°C)" if feels is not None else ""
+    hum_str = f"{hum}%" if hum is not None else "N/A"
+    wind_str = f"{wind} km/h" if wind is not None else "N/A"
+    range_str = f" Today's high is {hi}°C and low is {lo}°C." if hi is not None and lo is not None else ""
     return (
-        f"In {resolved_name}, it's currently {temp}°C (feels like {feels}°C), "
-        f"humidity {hum}%, wind {wind} km/h. Today's high is {hi}°C and low is {lo}°C."
+        f"In {resolved_name}, it's currently {temp_str}{feels_str}, "
+        f"humidity {hum_str}, wind {wind_str}.{range_str}"
     )
 
 
@@ -85,25 +90,34 @@ def weather_action(
     try:
         data = _fetch_wttr(city)
         if data and data.get("current_condition"):
-            cur = data["current_condition"][0]
-            area_info = (data.get("nearest_area") or [{}])[0]
-            area_name = (area_info.get("areaName") or [{}])[0].get("value") or city or "your location"
-            temp_c = cur.get("temp_C", "?")
-            feels_c = cur.get("FeelsLikeC", temp_c)
-            desc = (cur.get("weatherDesc") or [{}])[0].get("value", "Clear")
-            humidity = cur.get("humidity", "?")
-            wind_kmph = cur.get("windspeedKmph", "?")
+            cur = data["current_condition"][0] or {}
+            nearest_list = [x for x in (data.get("nearest_area") or []) if isinstance(x, dict)]
+            area_info = nearest_list[0] if nearest_list else {}
+            area_names = [x for x in (area_info.get("areaName") or []) if isinstance(x, dict)]
+            area_name = (area_names[0].get("value") if area_names else None) or city or "your location"
+            temp_c = cur.get("temp_C")
+            feels_c = cur.get("FeelsLikeC") if cur.get("FeelsLikeC") is not None else temp_c
+            desc_list = [x for x in (cur.get("weatherDesc") or []) if isinstance(x, dict)]
+            desc = (desc_list[0].get("value") if desc_list else None) or "Clear"
+            humidity = cur.get("humidity")
+            wind_kmph = cur.get("windspeedKmph")
 
-            weather_days = data.get("weather") or []
+            weather_days = [x for x in (data.get("weather") or []) if isinstance(x, dict)]
             range_str = ""
             if weather_days:
-                hi = weather_days[0].get("maxtempC", "?")
-                lo = weather_days[0].get("mintempC", "?")
-                range_str = f" High {hi}°C, low {lo}°C."
+                hi = weather_days[0].get("maxtempC")
+                lo = weather_days[0].get("mintempC")
+                if hi is not None and lo is not None:
+                    range_str = f" High {hi}°C, low {lo}°C."
+
+            temp_str = f"{temp_c}°C" if temp_c is not None else "unavailable temperature"
+            feels_str = f", feels like {feels_c}°C" if feels_c is not None else ""
+            hum_str = f"{humidity}% humidity" if humidity is not None else "humidity unavailable"
+            wind_str = f"{wind_kmph} km/h wind" if wind_kmph is not None else "wind unavailable"
 
             msg = (
-                f"{user}, in {area_name} it's currently {temp_c}°C ({desc}), "
-                f"feels like {feels_c}°C, with {humidity}% humidity and {wind_kmph} km/h wind.{range_str}"
+                f"{user}, in {area_name} it's currently {temp_str} ({desc})"
+                f"{feels_str}, with {hum_str} and {wind_str}.{range_str}"
             )
             return ToolExecutionResult(status="done", message=msg, data={"city": area_name, "temp_c": temp_c})
     except Exception as exc:

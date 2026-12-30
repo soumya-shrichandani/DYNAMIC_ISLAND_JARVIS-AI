@@ -1,21 +1,21 @@
+from __future__ import annotations
+
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as _xml_escape
 
 _CNW: dict = (
     {"creationflags": subprocess.CREATE_NO_WINDOW}
     if platform.system() == "Windows" else {}
 )
-
-def _base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
 
 
 def _get_os() -> str:
@@ -35,17 +35,20 @@ def _scripts_dir() -> Path:
 
 def _sanitise(text: str, max_len: int = 200) -> str:
     return (
-        text.replace("\\", "")
-            .replace('"', "")
-            .replace("'", "")
-            .replace("\n", " ")
-            .replace("\r", "")
-            .strip()
+        str(text or "")
+        .replace("\n", " ")
+        .replace("\r", "")
+        .strip()
     )[:max_len]
 
-def _write_notify_script(task_name: str, message: str, os_name: str) -> Path:
+
+def _write_notify_script(task_name: str, message: str, os_name: str, plist_path: Path | None = None) -> Path:
     script_path = _scripts_dir() / f"{task_name}.py"
-    msg_literal = json.dumps(message)  
+    msg_literal = json.dumps(message)
+    cleanup_plist = (
+        f"\ntry:\n    pathlib.Path({json.dumps(str(plist_path))}).unlink(missing_ok=True)\nexcept Exception:\n    pass\n"
+        if plist_path is not None else ""
+    )
 
     if os_name == "windows":
         notify_block = f"""
@@ -54,7 +57,7 @@ notified = False
 
 try:
     from plyer import notification
-    notification.notify(title="J.A.R.V.I.S Reminder", message=message, timeout=15)
+    notification.notify(title="JARVIS Reminder", message=message, timeout=15)
     notified = True
 except Exception:
     pass
@@ -62,27 +65,36 @@ except Exception:
 if not notified:
     try:
         from win10toast import ToastNotifier
-        ToastNotifier().show_toast("J.A.R.V.I.S Reminder", message, duration=15, threaded=False)
+        ToastNotifier().show_toast("JARVIS Reminder", message, duration=15, threaded=False)
         notified = True
     except Exception:
         pass
 
 if not notified:
     try:
-        import subprocess
-        subprocess.run(["msg", "*", "/TIME:30", message], check=False)
+        import shutil, subprocess
+        if shutil.which("msg"):
+            subprocess.run(["msg", "*", "/TIME:30", message], check=False, timeout=5)
+            notified = True
+    except Exception:
+        pass
+
+if not notified:
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, message, "JARVIS Reminder", 0x40 | 0x1000)
+        notified = True
     except Exception:
         pass
 
 try:
-    import winsound
+    import winsound, time
     for freq in [800, 1000, 1200]:
         winsound.Beep(freq, 180)
-        import time; time.sleep(0.08)
+        time.sleep(0.08)
 except Exception:
     pass
 """
-
     elif os_name == "mac":
         notify_block = f"""
 message = {msg_literal}
@@ -90,30 +102,7 @@ notified = False
 
 try:
     from plyer import notification
-    notification.notify(title="J.A.R.V.I.S Reminder", message=message, timeout=15)
-    notified = True
-except Exception:
-    pass
-
-if not notified:
-    try:
-        import subprocess
-        script = 'display notification "{{}}" with title "J.A.R.V.I.S Reminder"'.format(
-            message.replace('"', '')
-        )
-        subprocess.run(["osascript", "-e", script], check=False)
-    except Exception:
-        pass
-"""
-
-    else:  # linux
-        notify_block = f"""
-message = {msg_literal}
-notified = False
-
-try:
-    from plyer import notification
-    notification.notify(title="J.A.R.V.I.S Reminder", message=message, timeout=15)
+    notification.notify(title="JARVIS Reminder", message=message, timeout=15)
     notified = True
 except Exception:
     pass
@@ -122,46 +111,78 @@ if not notified:
     try:
         import subprocess
         subprocess.run(
-            ["notify-send", "--urgency=normal", "--expire-time=15000",
-             "J.A.R.V.I.S Reminder", message],
-            check=False
+            [
+                "osascript",
+                "-e", "on run argv",
+                "-e", 'display notification (item 1 of argv) with title "JARVIS Reminder"',
+                "-e", "end run",
+                message,
+            ],
+            check=False,
+            timeout=5,
+        )
+    except Exception:
+        pass
+"""
+    else:
+        notify_block = f"""
+message = {msg_literal}
+notified = False
+
+try:
+    from plyer import notification
+    notification.notify(title="JARVIS Reminder", message=message, timeout=15)
+    notified = True
+except Exception:
+    pass
+
+if not notified:
+    try:
+        import subprocess
+        subprocess.run(
+            ["notify-send", "--urgency=normal", "--expire-time=15000", "JARVIS Reminder", message],
+            check=False,
+            timeout=5,
         )
     except Exception:
         pass
 """
 
-    script_body = f"""# Auto-generated by J.A.R.V.I.S reminder — do not edit
-import sys, os, pathlib
+    script_body = f"""# Auto-generated by JARVIS reminder — do not edit
+import pathlib
 {notify_block}
 # Self-delete after firing
 try:
     pathlib.Path(__file__).unlink(missing_ok=True)
 except Exception:
     pass
-"""
+{cleanup_plist}"""
     script_path.write_text(script_body, encoding="utf-8")
-    script_path.chmod(0o600)   # owner read/write only
+    if os.name != "nt":
+        script_path.chmod(0o600)
     return script_path
 
-def _schedule_windows(target_dt: datetime, task_name: str,
-                      script_path: Path, message: str) -> str:
+
+def _schedule_windows(target_dt: datetime, task_name: str, script_path: Path) -> str:
     python_exe = Path(sys.executable)
     pythonw = python_exe.parent / "pythonw.exe"
     if pythonw.exists():
         python_exe = pythonw
 
     xml_path = _scripts_dir() / f"{task_name}.xml"
+    end_boundary = (target_dt.replace(second=59)).strftime("%Y-%m-%dT%H:%M:%S")
     xml_content = (
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
-        '  <RegistrationInfo><Description>J.A.R.V.I.S Reminder</Description></RegistrationInfo>\n'
+        '  <RegistrationInfo><Description>JARVIS Reminder</Description></RegistrationInfo>\n'
         '  <Triggers><TimeTrigger>\n'
-        f'    <StartBoundary>{target_dt.strftime("%Y-%m-%dT%H:%M:%S")}</StartBoundary>\n'
+        f'    <StartBoundary>{_xml_escape(target_dt.strftime("%Y-%m-%dT%H:%M:%S"))}</StartBoundary>\n'
+        f'    <EndBoundary>{_xml_escape(end_boundary)}</EndBoundary>\n'
         '    <Enabled>true</Enabled>\n'
         '  </TimeTrigger></Triggers>\n'
         '  <Actions><Exec>\n'
-        f'    <Command>{python_exe}</Command>\n'
-        f'    <Arguments>"{script_path}"</Arguments>\n'
+        f'    <Command>{_xml_escape(str(python_exe))}</Command>\n'
+        f'    <Arguments>"{_xml_escape(str(script_path))}"</Arguments>\n'
         '  </Exec></Actions>\n'
         '  <Settings>\n'
         '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
@@ -169,6 +190,7 @@ def _schedule_windows(target_dt: datetime, task_name: str,
         '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n'
         '    <StartWhenAvailable>true</StartWhenAvailable>\n'
         '    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n'
+        '    <DeleteExpiredTaskAfter>PT1M</DeleteExpiredTaskAfter>\n'
         '    <Enabled>true</Enabled>\n'
         '  </Settings>\n'
         '  <Principals><Principal>\n'
@@ -179,12 +201,10 @@ def _schedule_windows(target_dt: datetime, task_name: str,
     )
 
     xml_path.write_text(xml_content, encoding="utf-16")
-
     result = subprocess.run(
         ["schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path), "/F"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", **_CNW,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, **_CNW,
     )
-
     try:
         xml_path.unlink(missing_ok=True)
     except Exception:
@@ -193,30 +213,24 @@ def _schedule_windows(target_dt: datetime, task_name: str,
     if result.returncode != 0:
         script_path.unlink(missing_ok=True)
         err = (result.stderr or result.stdout).strip()
-        print(f"[Reminder] ❌ schtasks: {err}")
-        return ""  
-
+        print(f"[Reminder] schtasks: {err}")
+        return ""
     return task_name
 
 
-def _schedule_mac(target_dt: datetime, task_name: str,
-                  script_path: Path) -> str:
-    agents_dir = Path.home() / "Library" / "LaunchAgents"
-    agents_dir.mkdir(parents=True, exist_ok=True)
-
-    label     = f"com.jarvis.reminder.{task_name}"
-    plist_path = agents_dir / f"{label}.plist"
-
+def _schedule_mac(target_dt: datetime, task_name: str, script_path: Path, plist_path: Path) -> str:
+    label = f"com.jarvis.reminder.{task_name}"
+    plist_path.parent.mkdir(parents=True, exist_ok=True)
     plist_content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key>             <string>{label}</string>
+  <key>Label</key>             <string>{_xml_escape(label)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>{sys.executable}</string>
-    <string>{script_path}</string>
+    <string>{_xml_escape(sys.executable)}</string>
+    <string>{_xml_escape(str(script_path))}</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>
@@ -237,21 +251,17 @@ def _schedule_mac(target_dt: datetime, task_name: str,
 
     result = subprocess.run(
         ["launchctl", "load", str(plist_path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
     )
-
     if result.returncode != 0:
         plist_path.unlink(missing_ok=True)
         script_path.unlink(missing_ok=True)
-        print(f"[Reminder] ❌ launchctl: {result.stderr.strip()}")
+        print(f"[Reminder] launchctl: {result.stderr.strip()}")
         return ""
-
     return label
 
 
-def _schedule_linux(target_dt: datetime, task_name: str,
-                    script_path: Path) -> str:
-
+def _schedule_linux(target_dt: datetime, task_name: str, script_path: Path) -> str:
     if shutil.which("systemd-run"):
         on_calendar = target_dt.strftime("%Y-%m-%d %H:%M:00")
         result = subprocess.run(
@@ -263,26 +273,46 @@ def _schedule_linux(target_dt: datetime, task_name: str,
                 "--",
                 sys.executable, str(script_path),
             ],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if result.returncode == 0:
             return task_name
-        print(f"[Reminder] ⚠️ systemd-run failed: {result.stderr.strip()}, trying 'at'")
+        print(f"[Reminder] systemd-run failed: {result.stderr.strip()}, trying 'at'")
 
     if shutil.which("at"):
         at_time = target_dt.strftime("%H:%M %Y-%m-%d")
-        cmd_str = f"{sys.executable} {script_path}\n"
-        result  = subprocess.run(
+        cmd_str = f"{shlex.quote(sys.executable)} {shlex.quote(str(script_path))}\n"
+        result = subprocess.run(
             ["at", at_time],
-            input=cmd_str, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            input=cmd_str, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if result.returncode == 0:
             return task_name
-        print(f"[Reminder] ❌ at: {result.stderr.strip()}")
+        print(f"[Reminder] at: {result.stderr.strip()}")
         return ""
 
-    print("[Reminder] ❌ Neither systemd-run nor at found on this Linux system.")
+    print("[Reminder] Neither systemd-run nor at found on this Linux system.")
     return ""
+
+
+def _add_spoken_routine(message: str, target_dt: datetime) -> str:
+    try:
+        from core.routines import desktop
+        eng = desktop.engine()
+        if eng is None:
+            return ""
+        eng.add(
+            name=message[:60] or "Reminder",
+            kind="say",
+            text=message,
+            trigger={"type": "time", "rule": {"type": "once", "at_ts": target_dt.timestamp()}},
+            source="reminder",
+        )
+        return " It will also be said aloud at that time while the assistant is running."
+    except Exception as e:
+        print(f"[Reminder] spoken copy not set: {e}")
+        return ""
+
 
 def reminder(
     parameters: dict,
@@ -290,10 +320,10 @@ def reminder(
     player=None,
     session_memory=None,
 ) -> str:
-
-    date_str = parameters.get("date", "").strip()
-    time_str = parameters.get("time", "").strip()
-    message  = parameters.get("message", "Reminder").strip()
+    params = parameters or {}
+    date_str = str(params.get("date") or "").strip()
+    time_str = str(params.get("time") or "").strip()
+    message = str(params.get("message") or "Reminder").strip()
 
     if not date_str or not time_str:
         return "I need both a date and a time to set a reminder."
@@ -306,88 +336,48 @@ def reminder(
     if target_dt <= datetime.now():
         return "That time has already passed — I can't set a reminder in the past."
 
-    os_name    = _get_os()
-    safe_msg   = _sanitise(message)
-    task_name  = f"JARVISReminder_{target_dt.strftime('%Y%m%d_%H%M%S')}"
-
-    # The phone copy is made first and independently: if this machine's
-    # scheduler fails, the reminder still reaches the phone, and the other way
-    # round. Nothing happens here unless the cloud agent is paired.
-    phone = _mirror_to_cloud(message, target_dt)
-    # The assistant also says it aloud at that moment when it is running — a
-    # routine (core/routines), independent of the system notification below.
-    phone += _add_spoken_routine(message, target_dt)
+    os_name = _get_os()
+    safe_msg = _sanitise(message)
+    task_name = f"JARVISReminder_{target_dt.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    mac_plist = (
+        Path.home() / "Library" / "LaunchAgents" / f"com.jarvis.reminder.{task_name}.plist"
+        if os_name == "mac" else None
+    )
 
     try:
-        script_path = _write_notify_script(task_name, safe_msg, os_name)
+        script_path = _write_notify_script(task_name, safe_msg, os_name, plist_path=mac_plist)
     except Exception as e:
-        return f"Could not prepare the reminder script: {e}{phone}"
+        return f"Could not prepare the reminder script: {e}"
 
     try:
         if os_name == "windows":
-            job_id = _schedule_windows(target_dt, task_name, script_path, safe_msg)
+            job_id = _schedule_windows(target_dt, task_name, script_path)
         elif os_name == "mac":
-            job_id = _schedule_mac(target_dt, task_name, script_path)
+            assert mac_plist is not None
+            job_id = _schedule_mac(target_dt, task_name, script_path, mac_plist)
         else:
             job_id = _schedule_linux(target_dt, task_name, script_path)
     except Exception as e:
         script_path.unlink(missing_ok=True)
-        print(f"[Reminder] ❌ Scheduling exception: {e}")
-        return f"Something went wrong while scheduling the reminder.{phone}"
+        print(f"[Reminder] Scheduling exception: {e}")
+        return "Something went wrong while scheduling the reminder."
 
     if not job_id:
-        return f"I couldn't register the reminder with the system scheduler.{phone}"
+        script_path.unlink(missing_ok=True)
+        return "I couldn't register the reminder with the system scheduler."
 
+    spoken_note = _add_spoken_routine(message, target_dt)
     if player:
-        player.write_log(f"[Reminder] ✅ {date_str} {time_str} — {safe_msg[:40]}")
+        player.write_log(f"[Reminder] {date_str} {time_str} — {safe_msg[:40]}")
 
     friendly_time = target_dt.strftime("%B %d at %I:%M %p")
-    return f"Reminder set for {friendly_time}.{phone}"
+    return f"Reminder set for {friendly_time}.{spoken_note}"
 
 
-def _add_spoken_routine(message: str, target_dt: datetime) -> str:
-    try:
-        from core.routines import desktop
-        eng = desktop.engine()
-        if eng is None:
-            return ""
-        eng.add(name=message[:60] or "Reminder", kind="say", text=message,
-                trigger={"type": "time", "rule": {"type": "once", "at_ts": target_dt.timestamp()}},
-                source="reminder")
-        return " It will also be said aloud at that time while the assistant is running."
-    except Exception as e:
-        print(f"[Reminder] spoken copy not set: {e}")
-        return ""
-
-
-def _mirror_to_cloud(message: str, target_dt: datetime) -> str:
-    """Also schedule the reminder on the cloud body, so it reaches the phone
-    over Telegram even if this computer is off at that time.
-
-    Deterministic on purpose: which of two reminder tools a model happens to
-    pick must not decide whether the phone hears about it. Returns a sentence
-    to append to the result, or "" when no cloud is paired — in which case this
-    costs one config read and changes nothing."""
-    try:
-        from memory.config_manager import get_plugin_config, get_plugin_enabled
-        if not (str(get_plugin_config("cloud_agent").get("pair_code") or "").strip()
-                and get_plugin_enabled("cloud_agent")):
-            return ""
-        agent = sys.modules.get("plugins.cloud_agent")
-        if agent is None or not hasattr(agent, "mirror_reminder"):
-            return ""
-        ok, detail = agent.mirror_reminder(message, target_dt.strftime("%Y-%m-%d %H:%M"))
-    except Exception as e:
-        ok, detail = False, str(e)
-    if ok:
-        return " It will also be sent to the user's phone over Telegram at that time."
-    return f" The phone copy could not be set ({detail}) — only this computer will remind them."
-
-
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "reminder",
-    "description": "Sets a timed reminder using Task Scheduler.",
+    "description": "Sets a timed reminder using the OS task scheduler.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

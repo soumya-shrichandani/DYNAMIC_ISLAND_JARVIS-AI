@@ -66,7 +66,8 @@ def next_fire(rule: dict, after: datetime) -> datetime | None:
         return None
     if kind == "monthly":
         hour, minute = parse_hhmm(rule["time"])
-        want, year, month = int(rule["day"]), after.year, after.month
+        want = max(1, min(31, int(rule["day"])))
+        year, month = after.year, after.month
         for _ in range(14):
             day = min(want, calendar.monthrange(year, month)[1])
             cand = datetime(year, month, day, hour, minute, tzinfo=after.tzinfo)
@@ -78,16 +79,22 @@ def next_fire(rule: dict, after: datetime) -> datetime | None:
         step = max(5, int(rule["minutes"]))
         sh, sm = parse_hhmm(rule.get("start") or "00:00")
         eh, em = parse_hhmm(rule.get("end") or "23:59")
-        for i in range(8):
+        wraps = (eh, em) <= (sh, sm)
+        # Start at -1 so an active overnight window that began yesterday (e.g. 22:00-06:00 at 02:00) is honored.
+        for i in range(-1 if wraps else 0, 8):
             base = (after + timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
             if base.isoweekday() not in days:
                 continue
-            start, end = base.replace(hour=sh, minute=sm), base.replace(hour=eh, minute=em)
+            start = base.replace(hour=sh, minute=sm)
+            end = base.replace(hour=eh, minute=em) + (timedelta(days=1) if wraps else timedelta())
+            if end <= after:
+                continue
             cand = start
             if after >= start:
                 done = int((after - start).total_seconds() // (step * 60)) + 1
                 cand = start + timedelta(minutes=step * done)
-            if start <= cand <= end and cand > after:
+            in_window = (start <= cand < end) if wraps else (start <= cand <= end)
+            if in_window and cand > after:
                 return cand
         return None
     return None

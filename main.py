@@ -1,54 +1,34 @@
 """
-JARVIS - The Pinnacle Autonomous AI Assistant
-Cross-Platform Voice, Vision, and Autonomous Computer Governance System.
+JARVIS - Dynamic Island Edition Entrypoint
+Standalone morphing Dynamic Island AI desktop co-pilot.
 
-=========================================================================================
->> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-=========================================================================================
+# =========================================================================================
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
+# =========================================================================================
 """
 
 from __future__ import annotations
 
-import os
-import platform
-import subprocess
+import signal
 import sys
 import threading
-import time
-from pathlib import Path
 
-# ── Force UTF-8 Console Streams for Unicode and Emojis ──────────────────────────
-for stream_name in ("stdout", "stderr"):
-    stream = getattr(sys, stream_name, None)
-    if stream is not None and hasattr(stream, "reconfigure"):
+# Force UTF-8 console streams for Unicode and emojis.
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "reconfigure"):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            _stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
 
-# ── Suppress Windows Subprocess Console Popups ─────────────────────────────────
-if platform.system() == "Windows":
-    _OrigPopen = subprocess.Popen
-
-    class _SilentPopen(_OrigPopen):
-        def __init__(self, args, **kwargs):
-            kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
-            kwargs.pop("startupinfo", None)
-            super().__init__(args, **kwargs)
-
-    subprocess.Popen = _SilentPopen
-
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
-from config import load_config
+from config import ensure_dashboard_token, load_config
 from core.engine import GLOBAL_ENGINE
 from dashboard.server import get_local_ip, start_dashboard_server
 from gui.dynamic_island import JarvisDynamicIsland
-
-# =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-# =========================================================================================
 
 
 def print_welcome_banner() -> None:
@@ -62,7 +42,7 @@ def print_welcome_banner() -> None:
     """
     print(banner)
     print("  " + "=" * 65)
-    print("  >> WATERMARK: Made by - Soumya shrichandani | JARVIS System <<")
+    print("  >> WATERMARK: Made by - Soumya shrichandani | Dynamic Island <<")
     print("  " + "=" * 65 + "\n")
 
 
@@ -70,26 +50,63 @@ def main() -> None:
     print_welcome_banner()
     cfg = load_config()
 
-    # 1. Start Remote Mobile Dashboard
-    if cfg.get("remote_dashboard", {}).get("enabled", True):
-        port = cfg.get("remote_dashboard", {}).get("port", 8080)
-        local_ip = get_local_ip()
-        start_dashboard_server(host="0.0.0.0", port=port)
-        print(f"[Remote Dashboard] Live at http://localhost:{port} (LAN: http://{local_ip}:{port})")
+    # 1. Start authenticated Remote Mobile Dashboard (defaults to 127.0.0.1 for safety)
+    dash_cfg = cfg.get("remote_dashboard") or {}
+    if dash_cfg.get("enabled", True):
+        host = str(dash_cfg.get("host") or "127.0.0.1").strip()
+        try:
+            port = int(dash_cfg.get("port", 8080))
+        except (TypeError, ValueError):
+            port = 8080
+        _thread, ok, err = start_dashboard_server(host=host, port=port)
+        if ok:
+            token = ensure_dashboard_token()
+            if host in ("127.0.0.1", "localhost", "::1"):
+                print(f"[Dashboard] Live locally at http://127.0.0.1:{port}/?token={token}")
+            else:
+                local_ip = get_local_ip()
+                print(f"[Dashboard] Live on LAN at http://{local_ip}:{port}/?token={token}")
+        else:
+            print(f"[Dashboard] Could not start on {host}:{port}: {err}")
 
-    # 2. Initialize Qt Application (Dynamic Island-only mode — no heavy main window)
+    # 2. Initialize Qt Application (Dynamic Island-only mode)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
 
-    # 3. Build & Show Floating Morphing Dynamic Island at top-center
+    # 3. Build & show morphing Dynamic Island at top-center
     island = JarvisDynamicIsland()
     island.show()
 
-    # 4. Spin up Central Engine
-    threading.Thread(target=GLOBAL_ENGINE.start, daemon=True).start()
+    # 4. Graceful shutdown on exit or Ctrl+C
+    def _shutdown() -> None:
+        try:
+            if hasattr(island, "shutdown"):
+                island.shutdown()
+        except Exception as exc:
+            print(f"[Main] Island shutdown notice: {exc}")
+        try:
+            GLOBAL_ENGINE.stop()
+        except Exception as exc:
+            print(f"[Main] Engine shutdown notice: {exc}")
 
-    # 5. Execute Event Loop
+    app.aboutToQuit.connect(_shutdown)
+
+    def _sigint_handler(_signum, _frame) -> None:
+        app.quit()
+
+    try:
+        signal.signal(signal.SIGINT, _sigint_handler)
+        # Keep Python signal processing responsive while Qt event loop runs.
+        _sig_timer = QTimer()
+        _sig_timer.start(250)
+        _sig_timer.timeout.connect(lambda: None)
+    except Exception:
+        pass
+
+    # 5. Start Central Engine on background thread
+    threading.Thread(target=GLOBAL_ENGINE.start, name="JarvisEngineInit", daemon=True).start()
+
     sys.exit(app.exec())
 
 

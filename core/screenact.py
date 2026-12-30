@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import os
 import platform as _platform
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -73,6 +72,7 @@ from core.screenview import Element
 
 _HAS_PYAUTOGUI = installed("pyautogui")
 _HAS_PYPERCLIP = installed("pyperclip")
+_OS = {"Windows": "windows", "Darwin": "mac"}.get(_platform.system(), "linux")
 
 
 def _configure_pyautogui(module: Any) -> None:
@@ -191,20 +191,22 @@ _support_lock = threading.Lock()
 
 
 def _permitted() -> tuple[bool, str]:
-    """(may we drive input, why not). Never raises."""
+    """(may we drive input, why not). Never raises. Does not cache transient errors."""
     global _support
     with _support_lock:
-        if _support is None:
-            try:
-                from core import platform_support
-                _support = platform_support.detect()
-            except Exception:
-                _support = False        # sentinel: could not tell, assume yes
-    if _support is False or _support is None:
+        sup = _support
+    if sup is None:
+        try:
+            from core import platform_support
+            detected = platform_support.detect()
+            with _support_lock:
+                _support = detected
+            sup = detected
+        except Exception:
+            return True, ""
+    if getattr(sup, "can_control_input", True):
         return True, ""
-    if getattr(_support, "can_control_input", True):
-        return True, ""
-    notes = "; ".join(getattr(_support, "notes", []) or [])
+    notes = "; ".join(getattr(sup, "notes", []) or [])
     return False, (notes or "this session does not permit programs to drive "
                             "the keyboard and mouse")
 
@@ -579,7 +581,52 @@ def scroll(direction: str = "down", amount: int = 3, *,
 # anybody's language: "enter" is the name of a key in the library's vocabulary,
 # the same way "Button" is the name of a role in UIA's.
 # ---------------------------------------------------------------------------
-_OS = {"Windows": "windows", "Darwin": "mac"}.get(_platform.system(), "linux")
+def _focused_is_protected() -> bool:
+    """Best-effort check whether the currently focused control is a password/secret field."""
+    if _OS == "windows":
+        try:
+            from pywinauto.uia_defines import IUIA
+            focused = IUIA().iuia.GetFocusedElement()
+            if focused is not None:
+                return bool(getattr(focused, "CurrentIsPassword", False))
+        except Exception:
+            return False
+    elif _OS == "mac":
+        try:
+            import ApplicationServices as AS
+            sys_el = AS.AXUIElementCreateSystemWide()
+            err, focused = AS.AXUIElementCopyAttributeValue(sys_el, "AXFocusedUIElement", None)
+            if err == 0 and focused is not None:
+                err2, subrole = AS.AXUIElementCopyAttributeValue(focused, "AXSubrole", None)
+                if err2 == 0 and subrole and "secure" in str(subrole).lower():
+                    return True
+        except Exception:
+            return False
+    elif _OS == "linux":
+        try:
+            import pyatspi
+            desktop = pyatspi.Registry.getDesktop(0)
+            for app in desktop:
+                for win in app:
+                    if win.getState().contains(pyatspi.STATE_ACTIVE):
+                        # Quick check on active window only if focused descendant reports password text
+                        def _walk(node, depth=0):
+                            if depth > 10:
+                                return False
+                            try:
+                                if node.getState().contains(pyatspi.STATE_FOCUSED):
+                                    return str(node.getRoleName() or "").strip().lower() == "password text"
+                                for ch in node:
+                                    if _walk(ch, depth + 1):
+                                        return True
+                            except Exception:
+                                return False
+                            return False
+                        return _walk(win)
+        except Exception:
+            return False
+    return False
+
 
 _KEY_ALIASES = {
     "return": "enter", "cr": "enter", "newline": "enter",
@@ -595,7 +642,45 @@ _KEY_ALIASES = {
     "back": "backspace", "bksp": "backspace",
     "arrowup": "up", "arrowdown": "down",
     "arrowleft": "left", "arrowright": "right",
+    "plus": "+",
 }
+
+
+def _split_keys(keys: str) -> list[str]:
+    """Splits chords like 'ctrl+shift+n', 'alt + tab', '+', and 'ctrl++' cleanly."""
+    raw = str(keys or "").strip()
+    if not raw:
+        return []
+    if raw == "+":
+        return ["+"]
+    tokens: list[str] = []
+    chunks = raw.split()
+    for c_idx, chunk in enumerate(chunks):
+        if chunk == "+":
+            # Standalone '+' before another token (e.g. 'alt + tab' or 'ctrl + +') is a separator;
+            # trailing standalone '+' (e.g. 'ctrl + +' final token or 'shift +') is the literal key.
+            is_sep = 0 < c_idx < len(chunks) - 1 and chunks[c_idx - 1] != "+"
+            if not is_sep:
+                tokens.append("+")
+            continue
+        i = 0
+        while i < len(chunk):
+            if chunk[i] == "+":
+                if i + 1 < len(chunk) and chunk[i + 1] == "+":
+                    tokens.append("+")
+                    i += 2
+                    continue
+                if i == len(chunk) - 1 and tokens and c_idx == len(chunks) - 1:
+                    tokens.append("+")
+                i += 1
+                continue
+            j = chunk.find("+", i)
+            if j == -1:
+                tokens.append(chunk[i:])
+                break
+            tokens.append(chunk[i:j])
+            i = j
+    return [normalise_key(t) for t in tokens if t]
 
 
 def normalise_key(name: str) -> str:
@@ -628,7 +713,7 @@ def press(keys: str, *, presses: int = 1) -> Act:
     if not ok:
         return _fail("press", why)
 
-    parts = [normalise_key(k) for k in re.split(r"[+\s]+", str(keys or "")) if k.strip()]
+    parts = _split_keys(keys)
     if not parts:
         return _fail("press", "no key was given")
     if _self_has_keyboard():
@@ -716,6 +801,15 @@ def type_text(text: str, *, target: Optional[Target] = None,
         time.sleep(HOVER_S)
     elif _self_has_keyboard():
         return _fail("type", SELF_FOCUS)
+
+    # For bare Points or focused-field typing, verify the focused control is not secret.
+    if (target is None or isinstance(target, Point)) and _focused_is_protected():
+        return _fail(
+            "type",
+            "that is a password or other secret field; the user has to type "
+            "in it themselves",
+            target=label, origin=origin,
+        )
 
     if clear_first:
         if target is None:
@@ -904,6 +998,21 @@ def _type_linux(text: str) -> Optional[str]:
     return None
 
 
+def _clipboard_seq() -> Optional[int]:
+    if _OS != "windows":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetClipboardSequenceNumber.argtypes = []
+        user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
+
+
 def _paste(text: str) -> Optional[str]:
     """Put `text` in the field through the clipboard. None on success, else why not."""
     if not _HAS_PYPERCLIP:
@@ -921,19 +1030,19 @@ def _paste(text: str) -> Optional[str]:
         return f"the clipboard could not be written: {e}"
 
     time.sleep(CLIPBOARD_S)
+    seq_after_copy = _clipboard_seq()
     try:
         pyautogui.hotkey(normalise_key("ctrl"), "v")
-        time.sleep(CLIPBOARD_S * 2)
+        time.sleep(max(0.25, CLIPBOARD_S * 3))
     finally:
-        # Restored in a finally block on purpose: a failed paste is no reason
-        # to also keep somebody else's text on the user's clipboard. An empty
-        # reading is not restored, because text is all pyperclip can read: an
-        # image on the clipboard reads as "" and writing "" back would erase it.
+        # Only restore if the user (or another app) has not changed the clipboard meanwhile.
         if previous:
-            try:
-                pyperclip.copy(previous)
-            except Exception:
-                pass
+            cur_seq = _clipboard_seq()
+            if seq_after_copy is None or cur_seq is None or cur_seq == seq_after_copy:
+                try:
+                    pyperclip.copy(previous)
+                except Exception:
+                    pass
     return None
 
 

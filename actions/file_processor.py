@@ -17,20 +17,25 @@ Supported types:
 """
 
 import os
+import platform
 import re
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime
 
 # Model choice, timeout and fallback ladder all live in core/gemini.py.
 from core import gemini
 
-def _get_api_key() -> str:
-    from core.gemini import api_key
-    return api_key()
+_CNW: dict = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if platform.system() == "Windows" else {}
+)
+_MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB inline limit
 
 
 
@@ -81,9 +86,15 @@ def _file_size_str(path: Path) -> str:
     return f"{size/1024**3:.1f} GB"
 
 def _output_path(src: Path, suffix: str, new_ext: str = None) -> Path:
-    ext  = new_ext or src.suffix
-    name = f"{src.stem}_{suffix}{ext}"
-    return src.parent / name
+    safe_suffix = re.sub(r"[^A-Za-z0-9_\-]", "_", str(suffix or "out")).strip("_") or "out"
+    raw_ext = new_ext if new_ext is not None else src.suffix
+    ext_clean = re.sub(r"[^A-Za-z0-9]", "", str(raw_ext or "").lstrip("."))
+    ext = f".{ext_clean}" if ext_clean else ""
+    name = f"{src.stem}_{safe_suffix}{ext}"
+    out = (src.parent / name).resolve()
+    if out.parent != src.resolve().parent:
+        raise ValueError("Invalid output path.")
+    return out
 
 def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
     try:
@@ -95,21 +106,22 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
 
     if action in ("describe", "ocr", "analyze", "read", "extract_text"):
         try:
-            model  = _gemini_client()
-            img    = Image.open(path)
-            prompt = {
-                "describe": "Describe this image in detail.",
-                "ocr":      "Extract all text visible in this image. Return only the text, formatted clearly.",
-                "analyze":  "Analyze this image thoroughly: objects, colors, composition, any text, context.",
-                "read":     "Read all text in this image, preserving structure and formatting.",
-                "extract_text": "Extract all text from this image.",
-            }.get(action, "Describe this image.")
+            model = _gemini_client()
+            with Image.open(path) as img:
+                img.load()
+                prompt = {
+                    "describe": "Describe this image in detail.",
+                    "ocr":      "Extract all text visible in this image. Return only the text, formatted clearly.",
+                    "analyze":  "Analyze this image thoroughly: objects, colors, composition, any text, context.",
+                    "read":     "Read all text in this image, preserving structure and formatting.",
+                    "extract_text": "Extract all text from this image.",
+                }.get(action, "Describe this image.")
 
-            if params.get("instruction"):
-                prompt = params["instruction"]
+                if params.get("instruction"):
+                    prompt = params["instruction"]
 
-            response = model.generate_content([prompt, img])
-            result   = response.text.strip()
+                response = model.generate_content([prompt, img])
+            result = (response.text or "").strip()
 
             if len(result) > 500 and params.get("save", True):
                 out = _output_path(path, "result", ".txt")
@@ -120,58 +132,66 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
             return f"AI image analysis failed: {e}"
 
     if action == "resize":
-        width  = int(params.get("width",  0))
-        height = int(params.get("height", 0))
-        scale  = float(params.get("scale", 0))
         try:
-            img = Image.open(path)
-            w, h = img.size
-            if scale:
-                new_size = (int(w * scale), int(h * scale))
-            elif width and height:
-                new_size = (width, height)
-            elif width:
-                new_size = (width, int(h * width / w))
-            elif height:
-                new_size = (int(w * height / h), height)
-            else:
-                return "Please specify width, height, or scale."
-            out = _output_path(path, f"resized_{new_size[0]}x{new_size[1]}")
-            img.resize(new_size, Image.LANCZOS).save(out)
+            width  = int(params.get("width",  0) or 0)
+            height = int(params.get("height", 0) or 0)
+            scale  = float(params.get("scale", 0) or 0)
+        except (TypeError, ValueError):
+            return "width, height, and scale must be numeric."
+        try:
+            with Image.open(path) as img:
+                w, h = img.size
+                if scale > 0:
+                    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+                elif width > 0 and height > 0:
+                    new_size = (width, height)
+                elif width > 0:
+                    new_size = (width, max(1, int(h * width / w)))
+                elif height > 0:
+                    new_size = (max(1, int(w * height / h)), height)
+                else:
+                    return "Please specify positive width, height, or scale."
+                out = _output_path(path, f"resized_{new_size[0]}x{new_size[1]}")
+                img.resize(new_size, Image.LANCZOS).save(out)
             return f"Resized from {w}x{h} to {new_size[0]}x{new_size[1]}. Saved: {out.name}"
         except Exception as e:
             return f"Resize failed: {e}"
 
     if action == "convert":
-        fmt = params.get("format", "png").lower().strip(".")
+        fmt = re.sub(r"[^a-z0-9]", "", str(params.get("format", "png") or "png").lower())
         fmt_map = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG",
                    "webp": "WEBP", "bmp": "BMP", "tiff": "TIFF"}
         pil_fmt = fmt_map.get(fmt, fmt.upper())
         try:
-            img = Image.open(path).convert("RGB") if fmt == "jpg" else Image.open(path)
-            out = _output_path(path, "converted", f".{fmt}")
-            img.save(out, pil_fmt)
+            with Image.open(path) as raw_img:
+                img = raw_img.convert("RGB") if fmt in ("jpg", "jpeg") else raw_img
+                out = _output_path(path, "converted", f".{fmt}")
+                img.save(out, pil_fmt)
             return f"Converted to {fmt.upper()}. Saved: {out.name}"
         except Exception as e:
             return f"Convert failed: {e}"
 
     if action == "compress":
-        quality = int(params.get("quality", 70))
         try:
-            img = Image.open(path).convert("RGB")
-            out = _output_path(path, f"compressed_q{quality}", ".jpg")
-            img.save(out, "JPEG", quality=quality, optimize=True)
+            quality = max(1, min(100, int(params.get("quality", 70) or 70)))
+        except (TypeError, ValueError):
+            quality = 70
+        try:
+            with Image.open(path) as raw_img:
+                img = raw_img.convert("RGB")
+                out = _output_path(path, f"compressed_q{quality}", ".jpg")
+                img.save(out, "JPEG", quality=quality, optimize=True)
             before = _file_size_str(path)
             after  = _file_size_str(out)
-            return f"Compressed: {before} → {after}. Saved: {out.name}"
+            return f"Compressed: {before} -> {after}. Saved: {out.name}"
         except Exception as e:
             return f"Compress failed: {e}"
 
     if action == "info":
         try:
-            img = Image.open(path)
-            return (f"Image info: {img.format}, {img.size[0]}x{img.size[1]}px, "
-                    f"mode: {img.mode}, size: {_file_size_str(path)}")
+            with Image.open(path) as img:
+                return (f"Image info: {img.format}, {img.size[0]}x{img.size[1]}px, "
+                        f"mode: {img.mode}, size: {_file_size_str(path)}")
         except Exception as e:
             return f"Info failed: {e}"
 
@@ -181,22 +201,35 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "summarize"
 
     def _extract_pdf_text(max_chars=50000) -> str:
-        text = ""
+        parts = []
+        total = 0
         try:
             import pdfplumber
             with pdfplumber.open(path) as pdf:
                 for page in pdf.pages:
-                    text += (page.extract_text() or "") + "\n"
+                    chunk = (page.extract_text() or "") + "\n"
+                    parts.append(chunk)
+                    total += len(chunk)
+                    if total >= max_chars:
+                        break
         except ImportError:
+            reader_cls = None
             try:
-                import PyPDF2
-                with open(path, "rb") as f:
-                    reader = PyPDF2.PdfReader(f)
-                    for page in reader.pages:
-                        text += page.extract_text() + "\n"
+                from pypdf import PdfReader as reader_cls  # type: ignore
             except ImportError:
-                return ""
-        return text[:max_chars]
+                try:
+                    from PyPDF2 import PdfReader as reader_cls  # type: ignore
+                except ImportError:
+                    return ""
+            with open(path, "rb") as f:
+                reader = reader_cls(f)
+                for page in reader.pages:
+                    chunk = (page.extract_text() or "") + "\n"
+                    parts.append(chunk)
+                    total += len(chunk)
+                    if total >= max_chars:
+                        break
+        return "".join(parts)[:max_chars]
 
     if action in ("summarize", "extract_text", "translate_hint", "analyze", "reformat"):
         text = _extract_pdf_text()
@@ -296,18 +329,19 @@ def _process_text_doc(path: Path, file_type: str, action: str,
         "fix":        f"Fix grammar, spelling and style issues in this text:\n\n{content[:40000]}",
         "translate_hint": f"What language is this and what does it say? Summarize:\n\n{content[:10000]}",
         "to_bullet":  f"Convert this text into a clear bullet-point summary:\n\n{content[:40000]}",
-        "custom":     f"{instruction}\n\n{content[:40000]}",
     }
 
-    if action not in prompt_map:
-
-        action  = "custom"
-        instruction = action
+    if action in prompt_map:
+        prompt = prompt_map[action]
+    else:
+        custom_inst = instruction or action
+        action = "custom"
+        prompt = f"{custom_inst}\n\n{content[:40000]}"
 
     try:
         model    = _gemini_client()
-        response = model.generate_content(prompt_map[action])
-        result   = response.text.strip()
+        response = model.generate_content(prompt)
+        result   = (response.text or "").strip()
         if len(result) > 600 and params.get("save", True):
             out = _output_path(path, action, ".txt")
             out.write_text(result, encoding="utf-8")
@@ -328,7 +362,7 @@ def _process_data(path: Path, file_type: str, action: str,
 
     try:
         if file_type == "csv":
-            df = pd.read_csv(path, encoding="utf-8", errors="replace")
+            df = pd.read_csv(path, encoding="utf-8", encoding_errors="replace")
         else:
             df = pd.read_excel(path)
     except Exception as e:
@@ -395,11 +429,15 @@ def _process_data(path: Path, file_type: str, action: str,
 
     if action == "sort":
         col = params.get("column", df.columns[0])
-        asc = params.get("ascending", True)
+        asc = bool(params.get("ascending", True))
         try:
             sorted_df = df.sort_values(col, ascending=asc)
-            out = _output_path(path, "sorted", path.suffix)
-            sorted_df.to_csv(out, index=False)
+            if path.suffix.lower() in (".xlsx", ".xls", ".ods"):
+                out = _output_path(path, "sorted", ".xlsx")
+                sorted_df.to_excel(out, index=False)
+            else:
+                out = _output_path(path, "sorted", ".csv")
+                sorted_df.to_csv(out, index=False)
             return f"Sorted by '{col}'. Saved: {out.name}"
         except Exception as e:
             return f"Sort failed: {e}"
@@ -457,6 +495,40 @@ def _process_json(path: Path, action: str, params: dict, speak=None) -> str:
 
     return _process_json(path, "analyze", {"instruction": action})
 
+def _process_xml(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "analyze"
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+        root = ET.fromstring(content)
+    except Exception as e:
+        return f"Invalid XML: {e}"
+
+    if action == "validate":
+        return f"Valid XML. Root tag: <{root.tag}>, size: {_file_size_str(path)}"
+
+    if action == "format":
+        try:
+            ET.indent(root, space="  ")
+        except Exception:
+            pass
+        out = _output_path(path, "formatted", ".xml")
+        out.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+        return f"Formatted XML saved: {out.name}"
+
+    if action == "extract_text":
+        text = "\n".join(s.strip() for s in root.itertext() if s.strip())
+        return text[:4000] if text else "XML contains no text nodes."
+
+    preview = content[:12000]
+    inst = params.get("instruction") or action
+    try:
+        model = _gemini_client()
+        response = model.generate_content(f"Task: {inst} this XML data:\n{preview}")
+        return (response.text or "").strip()
+    except Exception as e:
+        return f"AI processing failed: {e}"
+
+
 def _process_code(path: Path, action: str, params: dict, speak=None) -> str:
     action  = action or "explain"
     content = path.read_text(encoding="utf-8", errors="ignore")
@@ -466,11 +538,17 @@ def _process_code(path: Path, action: str, params: dict, speak=None) -> str:
         if ext == "py":
             try:
                 result = subprocess.run(
-                    ["python", str(path)],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+                    [sys.executable, str(path)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=30, **_CNW
                 )
-                out = result.stdout or result.stderr
-                return f"Output:\n{out[:2000]}" if out else "No output."
+                parts = []
+                if result.stdout and result.stdout.strip():
+                    parts.append(result.stdout.strip())
+                if result.stderr and result.stderr.strip():
+                    parts.append(f"STDERR:\n{result.stderr.strip()}")
+                out = "\n\n".join(parts)
+                return f"Exit code {result.returncode}\nOutput:\n{out[:2000]}" if out else f"Exit code {result.returncode} (no output)."
             except subprocess.TimeoutExpired:
                 return "Execution timed out (30s)."
             except Exception as e:
@@ -535,18 +613,23 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
 
     if action == "transcribe":
         try:
+            size = path.stat().st_size
+            if size > _MAX_AUDIO_BYTES:
+                return f"Audio file is too large ({_file_size_str(path)}); max inline limit is 20 MB."
+            from google.genai import types
             model   = _gemini_client()
             content = path.read_bytes()
             mime    = {
                 "mp3": "audio/mp3", "wav": "audio/wav",
                 "ogg": "audio/ogg", "m4a": "audio/mp4",
                 "aac": "audio/aac", "flac": "audio/flac",
+                "opus": "audio/ogg", "wma": "audio/x-ms-wma",
             }.get(path.suffix.lstrip(".").lower(), "audio/mpeg")
             response = model.generate_content([
                 "Transcribe all speech in this audio file accurately.",
-                {"mime_type": mime, "data": content}
+                types.Part.from_bytes(data=content, mime_type=mime),
             ])
-            result = response.text.strip()
+            result = (response.text or "").strip()
             if params.get("save", True):
                 out = _output_path(path, "transcript", ".txt")
                 out.write_text(result, encoding="utf-8")
@@ -591,19 +674,28 @@ def _process_video(path: Path, action: str, params: dict, speak=None) -> str:
 
 
     def _ffmpeg_available() -> bool:
-        try:
-            subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=3)
-            return True
-        except Exception:
-            return False
+        return bool(shutil.which("ffmpeg"))
+
+    def _run_ffmpeg(cmd: list[str], timeout: int) -> tuple[bool, str]:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, **_CNW
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            return False, err[:300]
+        return True, ""
 
     if action == "info":
         try:
             result = subprocess.run(
                 ["ffprobe", "-v", "quiet", "-print_format", "json",
                  "-show_format", "-show_streams", str(path)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=10, **_CNW
             )
+            if result.returncode != 0:
+                return f"Video file: {_file_size_str(path)}"
             data     = json.loads(result.stdout)
             fmt      = data.get("format", {})
             duration = float(fmt.get("duration", 0))
@@ -623,10 +715,9 @@ def _process_video(path: Path, action: str, params: dict, speak=None) -> str:
             return "ffmpeg not found. Install ffmpeg to extract audio."
         out = _output_path(path, "audio", ".mp3")
         try:
-            subprocess.run(
-                ["ffmpeg", "-i", str(path), "-q:a", "0", "-map", "a", str(out), "-y"],
-                capture_output=True, timeout=300
-            )
+            ok, err = _run_ffmpeg(["ffmpeg", "-i", str(path), "-q:a", "0", "-map", "a", str(out), "-y"], 300)
+            if not ok:
+                return f"Extract audio failed: {err}"
             return f"Audio extracted. Saved: {out.name}"
         except Exception as e:
             return f"Extract audio failed: {e}"
@@ -636,79 +727,84 @@ def _process_video(path: Path, action: str, params: dict, speak=None) -> str:
         end   = params.get("end",   "")
         if not _ffmpeg_available():
             return "ffmpeg not found."
-        out = _output_path(path, f"trim", path.suffix)
+        out = _output_path(path, "trim", path.suffix)
         try:
             cmd = ["ffmpeg", "-i", str(path), "-ss", str(start)]
             if end:
                 cmd += ["-to", str(end)]
             cmd += ["-c", "copy", str(out), "-y"]
-            subprocess.run(cmd, capture_output=True, timeout=600)
+            ok, err = _run_ffmpeg(cmd, 600)
+            if not ok:
+                return f"Trim failed: {err}"
             return f"Trimmed video saved: {out.name}"
         except Exception as e:
             return f"Trim failed: {e}"
 
     if action == "extract_frame":
-        timestamp = params.get("timestamp", "00:00:01")
+        timestamp = str(params.get("timestamp", "00:00:01") or "00:00:01")
         if not _ffmpeg_available():
             return "ffmpeg not found."
         out = _output_path(path, f"frame_{timestamp.replace(':', '')}", ".jpg")
         try:
-            subprocess.run(
-                ["ffmpeg", "-i", str(path), "-ss", timestamp,
-                 "-vframes", "1", str(out), "-y"],
-                capture_output=True, timeout=30
+            ok, err = _run_ffmpeg(
+                ["ffmpeg", "-i", str(path), "-ss", timestamp, "-vframes", "1", str(out), "-y"],
+                30,
             )
+            if not ok:
+                return f"Extract frame failed: {err}"
             return f"Frame extracted at {timestamp}. Saved: {out.name}"
         except Exception as e:
             return f"Extract frame failed: {e}"
 
     if action == "compress":
-        crf = int(params.get("quality", 28))  
+        try:
+            crf = max(0, min(51, int(params.get("quality", 28) or 28)))
+        except (TypeError, ValueError):
+            crf = 28
         if not _ffmpeg_available():
             return "ffmpeg not found."
         out = _output_path(path, f"compressed_crf{crf}", ".mp4")
         try:
-            subprocess.run(
+            ok, err = _run_ffmpeg(
                 ["ffmpeg", "-i", str(path),
                  "-c:v", "libx264", "-crf", str(crf),
                  "-preset", "medium", "-c:a", "copy",
                  str(out), "-y"],
-                capture_output=True, timeout=1800
+                1800,
             )
+            if not ok:
+                return f"Compress failed: {err}"
             before = _file_size_str(path)
             after  = _file_size_str(out)
-            return f"Compressed: {before} → {after}. Saved: {out.name}"
+            return f"Compressed: {before} -> {after}. Saved: {out.name}"
         except Exception as e:
             return f"Compress failed: {e}"
 
     if action == "transcribe":
         if not _ffmpeg_available():
             return "ffmpeg not found. Needed for video transcription."
-        tmp_audio = Path(tempfile.mktemp(suffix=".mp3"))
-        try:
-            subprocess.run(
-                ["ffmpeg", "-i", str(path), "-q:a", "0", "-map", "a",
-                 str(tmp_audio), "-y"],
-                capture_output=True, timeout=300
-            )
-            result = _process_audio(tmp_audio, "transcribe", params, speak)
-            return result
-        except Exception as e:
-            return f"Video transcription failed: {e}"
-        finally:
-            if tmp_audio.exists():
-                tmp_audio.unlink()
+        with tempfile.TemporaryDirectory(prefix="jarvis_av_") as tmp_dir:
+            tmp_audio = Path(tmp_dir) / "audio.mp3"
+            try:
+                ok, err = _run_ffmpeg(
+                    ["ffmpeg", "-i", str(path), "-q:a", "0", "-map", "a", str(tmp_audio), "-y"],
+                    300,
+                )
+                if not ok:
+                    return f"Video transcription failed (ffmpeg): {err}"
+                return _process_audio(tmp_audio, "transcribe", params, speak)
+            except Exception as e:
+                return f"Video transcription failed: {e}"
 
     if action == "convert":
-        fmt = params.get("format", "mp4").lstrip(".")
+        fmt = re.sub(r"[^a-z0-9]", "", str(params.get("format", "mp4") or "mp4").lower())
         if not _ffmpeg_available():
             return "ffmpeg not found."
         out = _output_path(path, "converted", f".{fmt}")
         try:
-            subprocess.run(
-                ["ffmpeg", "-i", str(path), str(out), "-y"],
-                capture_output=True, timeout=1800
-            )
+            ok, err = _run_ffmpeg(["ffmpeg", "-i", str(path), str(out), "-y"], 1800)
+            if not ok:
+                return f"Convert failed: {err}"
             return f"Converted to {fmt.upper()}. Saved: {out.name}"
         except Exception as e:
             return f"Convert failed: {e}"
@@ -737,11 +833,33 @@ def _process_archive(path: Path, action: str, params: dict, speak=None) -> str:
             return f"List failed: {e}"
 
     if action == "extract":
-        dest = Path(params.get("destination", str(path.parent / path.stem)))
+        import zipfile, tarfile
+        dest = Path(params.get("destination") or str(path.parent / path.stem)).expanduser().resolve()
         dest.mkdir(parents=True, exist_ok=True)
+        name_low = path.name.lower()
         try:
-            shutil.unpack_archive(path, dest)
-            return f"Extracted to: {dest}"
+            if name_low.endswith(".zip"):
+                with zipfile.ZipFile(path) as z:
+                    for info in z.infolist():
+                        # Block symlinks and Zip Slip traversal
+                        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                            raise ValueError(f"Blocked symlink in archive: {info.filename}")
+                        target = (dest / info.filename).resolve()
+                        if not target.is_relative_to(dest):
+                            raise ValueError(f"Blocked unsafe archive path: {info.filename}")
+                    z.extractall(dest)
+                return f"Extracted zip archive safely to: {dest}"
+            if name_low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+                with tarfile.open(path) as t:
+                    for member in t.getmembers():
+                        if member.issym() or member.islnk() or member.isdev():
+                            raise ValueError(f"Blocked unsafe tar member: {member.name}")
+                        target = (dest / member.name).resolve()
+                        if not target.is_relative_to(dest):
+                            raise ValueError(f"Blocked unsafe archive path: {member.name}")
+                    t.extractall(dest, filter="data")
+                return f"Extracted tar archive safely to: {dest}"
+            return f"Unsupported archive extraction format: {path.suffix}"
         except Exception as e:
             return f"Extract failed: {e}"
 
@@ -785,7 +903,8 @@ from core import outcome
 
 
 def file_processor(parameters: dict, player=None, speak=None) -> str:
-    file_path_str = parameters.get("file_path", "").strip()
+    params_in = parameters or {}
+    file_path_str = str(params_in.get("file_path") or "").strip()
     if not file_path_str:
         return "No file path provided."
 
@@ -796,9 +915,9 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         return f"Path is not a file: {file_path_str}"
 
     file_type   = _detect_type(path)
-    action      = (parameters.get("action") or "").lower().strip()
-    instruction = parameters.get("instruction", "")
-    params      = {**parameters, "instruction": instruction}
+    action      = str(params_in.get("action") or "").lower().strip()
+    instruction = str(params_in.get("instruction") or "")
+    params      = {**params_in, "instruction": instruction}
 
     log_msg = f"[FileProcessor] {file_type.upper()} | {path.name} | action={action or 'auto'}"
     print(log_msg)
@@ -807,11 +926,15 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
 
     if file_type == "unknown":
         try:
-            content = path.read_text(encoding="utf-8", errors="ignore")[:10000]
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                content = fh.read(10000)
             model   = _gemini_client()
             prompt  = f"File: {path.name}\nContent preview:\n{content}\n\nTask: {action or instruction or 'Describe what this file contains and what can be done with it.'}"
             response = model.generate_content(prompt)
-            return response.text.strip()
+            return outcome.untrusted(
+                f"file:{path.suffix.lstrip('.') or 'unknown'}",
+                (response.text or "").strip(),
+            )
         except Exception as e:
             return f"Unknown file type ({path.suffix}). Could not process: {e}"
 
@@ -823,7 +946,7 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         "csv":     lambda p, a, pm, s: _process_data(p, "csv",   a, pm, s),
         "excel":   lambda p, a, pm, s: _process_data(p, "excel", a, pm, s),
         "json":    _process_json,
-        "xml":     lambda p, a, pm, s: _process_json(p, a, pm, s),  
+        "xml":     _process_xml,
         "code":    _process_code,
         "audio":   _process_audio,
         "video":   _process_video,
@@ -850,14 +973,12 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         return f"Processing failed: {e}"
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "file_processor",
     "description": "Processes any file that the user has uploaded or dropped onto the interface. Use this when the user refers to an uploaded file and wants an action on it. Supports: images (describe/ocr/resize/compress/convert), PDFs (summarize/extract_text/to_word), Word docs & text files (summarize/fix/reformat/translate), CSV/Excel (analyze/stats/filter/sort/convert), JSON/XML (validate/format/analyze), code files (explain/review/fix/optimize/run/document/test), audio (transcribe/trim/convert/info), video (trim/extract_audio/extract_frame/compress/transcribe/info), archives (list/extract), presentations (summarize/extract_text). ALWAYS call this tool when a file has been uploaded and the user gives a command about it. If the user's command is ambiguous, pick the most logical action for that file type.",
-    # Used in place of `description` only when a small model is on a tool
-    # budget - Gemini still gets the full text. See providers/schema.py.
     "brief": (
-        "Reads a local file and answers questions about it or summarises it. Put the path in 'path' and what is wanted in 'query'."
+        "Processes a local file (images, PDF, docs, CSV/Excel, JSON/XML, code, audio, video, archive, PPTX). Use 'file_path', 'action', and optional 'instruction'."
     ),
     "tier": "core",
     "parameters": {
@@ -873,7 +994,7 @@ TOOL = {
             },
             "instruction": {
                 "type": "STRING",
-                "description": "Free-form instruction if action doesn't cover it. E.g. 'translate this to Turkish', 'find all email addresses'"
+                "description": "Free-form instruction if action doesn't cover it. E.g. 'translate this to Spanish', 'find all email addresses'"
             },
             "format": {
                 "type": "STRING",

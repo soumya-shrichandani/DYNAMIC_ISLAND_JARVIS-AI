@@ -1,28 +1,28 @@
-#!/usr/bin/env python3
 """
-JARVIS - Interactive CLI Repository Navigator & Terminal Dashboard
-=========================================================================================
->> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-=========================================================================================
+JARVIS - Dynamic Island Edition CLI Companion & Diagnostics Hub
+Provides live diagnostics, voice verification, headless mobile bridge, and architecture summary.
 
-An interactive command-line companion for inspecting system health, testing audio/voice,
-reviewing architectural specifications, and launching JARVIS subroutines.
+# =========================================================================================
+# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Dynamic Island Edition <<
+# =========================================================================================
 """
 
 from __future__ import annotations
 
-import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-# Force UTF-8 on Windows console
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-BASE_DIR = Path(__file__).resolve().parent
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 BANNER = r"""
      ██╗ █████╗ ██████╗ ██╗   ██╗██╗███████╗
@@ -33,224 +33,221 @@ BANNER = r"""
 ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝╚══════╝
 """
 
-WATERMARK = """
-=========================================================================================
->> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-=========================================================================================
-"""
-
 
 def clear_screen() -> None:
-    os.system("cls" if platform.system() == "Windows" else "clear")
+    print("\033[2J\033[H", end="", flush=True)
 
 
-# =========================================================================================
-# >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-# =========================================================================================
+def print_header() -> None:
+    print(BANNER)
+    print("  " + "=" * 68)
+    print("   JARVIS Dynamic Island Edition — CLI Companion")
+    print("   Made by - Soumya shrichandani")
+    print("  " + "=" * 68 + "\n")
 
 
-def run_diagnostics() -> None:
-    """Performs pre-flight inspection of dependencies and environment."""
-    print("\n🔍 EXECUTING SYSTEM DIAGNOSTICS & PRE-FLIGHT CHECKLIST...")
-    print("-" * 70)
+def run_diagnostics() -> int:
+    print("\n  [*] Running full JARVIS diagnostics...\n")
+    failures = 0
 
-    # 1. Python Version
-    py_ver = sys.version.split()[0]
-    print(f"  [✓] Python Interpreter: {py_ver} ({platform.system()} {platform.architecture()[0]})")
+    print(f"  [OS]      {platform.system()} {platform.release()} ({platform.machine()})")
+    print(f"  [Python]  {sys.version.split()[0]} -> {sys.executable}")
 
-    # 2. Check Core Modules
-    modules = [
-        ("PyQt6", "Futuristic Holographic GUI Framework"),
-        ("sounddevice", "Low-latency Acoustic Audio I/O"),
-        ("speech_recognition", "Speech-to-Text Audio Recognition"),
-        ("pyttsx3", "Offline Native Speech Synthesis"),
-        ("fastapi", "Remote Smartphone Command Dashboard"),
-        ("psutil", "Hardware Telemetry Probes"),
-        ("PIL", "Optical Screen Vision (Pillow)"),
-        ("requests", "Web Intelligence & API Gateway"),
-        ("bs4", "Web Scraper & Citation Verifier (BeautifulSoup)")
+    checks = [
+        ("PyQt6", "PyQt6", "Dynamic Island GUI"),
+        ("edge_tts", "edge-tts", "Edge-TTS neural voice"),
+        ("miniaudio", "miniaudio", "Audio decoder"),
+        ("sounddevice", "sounddevice", "Audio playback"),
+        ("speech_recognition", "SpeechRecognition", "Speech-to-text"),
+        ("pyaudio", "PyAudio", "Microphone capture"),
+        ("numpy", "numpy", "DSP & math"),
+        ("scipy", "scipy", "STT noise filter"),
+        ("google.genai", "google-genai", "Gemini AI SDK"),
+        ("requests", "requests", "HTTP client"),
+        ("httpx", "httpx", "Async HTTP client"),
+        ("bs4", "beautifulsoup4", "HTML parser"),
+        ("ddgs", "ddgs", "Web search"),
+        ("yt_dlp", "yt-dlp", "Media lookup"),
+        ("psutil", "psutil", "Hardware telemetry"),
+        ("send2trash", "Send2Trash", "Safe trash delete"),
+        ("PIL", "Pillow", "Image processing"),
+        ("cv2", "opencv-python", "Webcam / gesture"),
+        ("mediapipe", "mediapipe", "Hand landmarks"),
+        ("pyautogui", "pyautogui", "Desktop automation"),
+        ("mss", "mss", "Screen capture"),
+        ("pyperclip", "pyperclip", "Clipboard helpers"),
+        ("fastapi", "fastapi", "Remote dashboard API"),
+        ("uvicorn", "uvicorn", "Dashboard ASGI server"),
+        ("websockets", "websockets", "Live WebSocket channel"),
     ]
+    if sys.platform == "win32":
+        checks.extend([
+            ("comtypes", "comtypes", "Windows COM"),
+            ("pycaw", "pycaw", "Windows volume control"),
+            ("win32gui", "pywin32", "Windows native API"),
+            ("pywinauto", "pywinauto", "Windows UI Automation"),
+        ])
 
-    for mod_name, desc in modules:
+    for import_name, pip_pkg, desc in checks:
         try:
-            __import__(mod_name)
-            print(f"  [✓] {mod_name:<20} : Ready ({desc})")
-        except ImportError:
-            print(f"  [✗] {mod_name:<20} : MISSING (pip install {mod_name})")
+            __import__(import_name)
+            print(f"  [OK]      {pip_pkg:<22} ({desc})")
+        except Exception:
+            failures += 1
+            print(f"  [MISSING] {pip_pkg:<22} -> pip install {pip_pkg}")
 
-    # 3. Check Hardware Telemetry
+    print("\n  [*] Live Hardware Telemetry:")
     try:
         from actions.system_telemetry import get_telemetry_snapshot
         snap = get_telemetry_snapshot()
-        print(f"\n  [⚡] Live Telemetry   : CPU {snap['cpu_percent']}% | RAM {snap['ram_percent']}% | Disk C: {snap['disk_percent']}%")
-        print(f"  [⚡] Dedicated GPU    : {snap['gpu']['name']} (Load: {snap['gpu']['load']}%)")
+        cpu = snap.get("cpu", {})
+        mem = snap.get("memory", {})
+        disk = snap.get("disk", {})
+        print(f"      CPU:    {cpu.get('total_percent')}% ({cpu.get('physical_cores')}C / {cpu.get('logical_cores')}T)")
+        print(f"      RAM:    {mem.get('used_gb')} GB / {mem.get('total_gb')} GB ({mem.get('percent')}%)")
+        print(f"      Disk:   {disk.get('free_gb')} GB free / {disk.get('total_gb')} GB ({disk.get('path', '')})")
+        gpu = snap.get("gpu")
+        if gpu:
+            print(f"      GPU:    {gpu.get('name')} ({gpu.get('load')}%)")
+        else:
+            print("      GPU:    No dedicated NVIDIA GPU telemetry available")
     except Exception as exc:
-        print(f"  [!] Telemetry probe notice: {exc}")
+        failures += 1
+        print(f"      Telemetry error: {exc}")
 
-    # 4. Check Action Registry
+    print("\n  [*] Checking Action Registry:")
     try:
         from core.action_registry import GLOBAL_REGISTRY
         count = GLOBAL_REGISTRY.discover_all()
-        print(f"  [⚡] Tool Registry    : {count} Autonomous Actions & Plugins Armed")
+        print(f"      [OK] Registered {count} autonomous tools.")
     except Exception as exc:
-        print(f"  [!] Registry discovery notice: {exc}")
+        failures += 1
+        print(f"      [ERROR] Registry failed: {exc}")
 
-    print("-" * 70)
-    print("Diagnostics complete. Systems operational.\n")
+    if failures == 0:
+        print("\n  [DONE] All diagnostics passed.\n")
+    else:
+        print(f"\n  [WARN] Diagnostics finished with {failures} missing/failing check(s).\n")
+    return failures
 
 
 def test_speech() -> None:
-    """Tests vocal speech synthesis."""
-    print("\n🔊 Testing speech synthesis engine...")
+    print("\n  [*] Testing Edge-TTS Neural Voice...")
+    from core.voice_engine import GLOBAL_VOICE
     try:
-        from core.voice_engine import GLOBAL_VOICE
-        print("Speaking: 'All systems verified. J.A.R.V.I.S. JARVIS online, Sir.'")
-        GLOBAL_VOICE.speak("All systems verified. J.A.R.V.I.S. JARVIS online, Sir.", priority=True)
-        time.sleep(3.5)
-        print("Speech test concluded successfully.")
-    except Exception as exc:
-        print(f"Speech test error: {exc}")
+        GLOBAL_VOICE.speak("Hey, JARVIS Dynamic Island voice check is online and sounding crisp.")
+        deadline = time.monotonic() + 15.0
+        started = False
+        while time.monotonic() < deadline:
+            if GLOBAL_VOICE.is_speaking:
+                started = True
+            elif started:
+                break
+            time.sleep(0.1)
+        print("  [DONE] Voice test finished.\n")
+    finally:
+        GLOBAL_VOICE.stop()
 
 
 def launch_full_gui() -> None:
-    """Launches the primary PyQt6 HUD application."""
-    print("\n🚀 Launching JARVIS Tactical Command Deck...")
-    main_py = BASE_DIR / "main.py"
-    subprocess.Popen([sys.executable, str(main_py)])
+    main_py = Path(__file__).resolve().parent / "main.py"
+    if not main_py.exists():
+        print(f"\n  [ERROR] main.py not found at {main_py}\n")
+        return
+    print("\n  [*] Launching JARVIS Dynamic Island Edition...\n")
+    subprocess.Popen([sys.executable, str(main_py)], cwd=str(main_py.parent))
 
 
 def launch_mobile_bridge() -> None:
-    """Launches standalone FastAPI mobile bridge server."""
-    print("\n📱 Booting Remote Smartphone Web Dashboard Bridge...")
+    from config import ensure_dashboard_token, load_config
+    from core.engine import GLOBAL_ENGINE
     from dashboard.server import get_local_ip, start_dashboard_server
-    ip = get_local_ip()
-    port = 8080
-    start_dashboard_server(host="0.0.0.0", port=port)
-    print(f"\n[✓] Mobile Bridge Live!")
-    print(f"    Local  : http://localhost:{port}")
-    print(f"    Network: http://{ip}:{port}")
-    print("\nOpen this address on your smartphone or browser. Press Ctrl+C to stop.\n")
+
+    cfg = (load_config().get("remote_dashboard") or {})
+    host = str(cfg.get("host") or "127.0.0.1").strip()
+    port = int(cfg.get("port", 8080) or 8080)
+    threading.Thread(target=GLOBAL_ENGINE.start, daemon=True).start()
+    _thread, ok, err = start_dashboard_server(host=host, port=port)
+    if not ok:
+        print(f"\n  [ERROR] Mobile Bridge failed to bind {host}:{port}: {err}\n")
+        GLOBAL_ENGINE.stop()
+        return
+
+    token = ensure_dashboard_token()
+    shown_host = "127.0.0.1" if host in ("127.0.0.1", "localhost", "::1") else get_local_ip()
+    print(f"\n  [*] Mobile Bridge live at http://{shown_host}:{port}/?token={token}")
+    print("  [*] Press Ctrl+C to stop.\n")
     try:
         while True:
-            time.sleep(1)
+            time.sleep(1.0)
     except KeyboardInterrupt:
-        print("Mobile Bridge halted.")
-
-
-def generate_desktop_shortcut() -> None:
-    """Invokes create_shortcut.py to create Windows Desktop shortcut."""
-    print("\n📌 Generating Windows Desktop Shortcut (.lnk)...")
-    try:
-        from create_shortcut import create_desktop_shortcut
-        success, msg = create_desktop_shortcut()
-        if success:
-            print(f"  [✓] {msg}")
-        else:
-            print(f"  [✗] {msg}")
-    except Exception as exc:
-        print(f"  [!] Shortcut generator error: {exc}")
-    input("Press Enter to continue...")
+        print("\n  [*] Shutting down Mobile Bridge...")
+        GLOBAL_ENGINE.stop()
 
 
 def show_architecture() -> None:
-    """Displays system architecture and feature matrix."""
-    print("""
-=========================================================================================
-🏛️ J.A.R.V.I.S. AUTONOMOUS AI - SYSTEM ARCHITECTURE MATRIX
-=========================================================================================
+    try:
+        from gui.theme_engine import THEMES
+        theme_count = len(THEMES)
+    except Exception:
+        theme_count = 10
+    try:
+        from core.action_registry import GLOBAL_REGISTRY
+        tool_count = GLOBAL_REGISTRY.discover_all()
+    except Exception:
+        tool_count = 0
 
-1. ⚡ 3D GYROSCOPIC CYBER CORE HUD & COMMAND DECK
-   - Real-time 60 FPS pure Qt software vector canvas (no heavy GPU/OpenGL overhead)
-   - Multi-axis rotating gyroscopic perspective rings
-   - Dynamic acoustic plasma core expansion reacting to microphone & TTS speech visemes
-   - High-contrast neon oscilloscope waveform & 32-bar spectrum equalizer
-   - Quick-action tactical dock (Listen, Mute, Gesture, Screen Scan, Optical Cam, Undo)
-
-2. 🤖 FLOATING DESKTOP AI COMPANION ORB
-   - Always-on-top translucent holographic orb (140x160 px)
-   - Stays on screen when the main HUD is minimized with acoustic pulsation
-   - Inline toggleable quick command bar and right-click tactical context menu
-   - Double-click to instantly restore the full cyber command center
-
-3. 🖐️ MEDIAPIPE AI HAND GESTURE & AIR-CANVAS (v3.4)
-   - 21-landmark neural tracking pipeline with adaptive smoothing
-   - Custom Sleep/Wake gesture (Thumbs-Up held 0.8s) for freezing/unfreezing input
-   - GTA V radial color selection wheel and multi-point spline drawing
-   - Desktop transparent overlay mode and keyboard hotkeys (1-5)
-
-4. 🎨 5-PALETTE CYBER THEME ENGINE
-   - Cyber Arc Cyan, Apex Titanium Gold, Neon Crimson, Quantum Violet, Matrix Emerald
-   - Dynamic QSS generation with real-time switching without app restart
-
-5. 🧠 UNIFIED MULTI-PROVIDER LLM MATRIX
-   - Google Gemini 2.5 / 3.8 / Live Native Streaming
-   - OpenAI (GPT-4o), Anthropic (Claude 3.5), DeepSeek (R1/V3), Groq (Llama-3.3-70b)
-   - Local Edge AI: Ollama & LM Studio (100% offline, zero cloud dependency)
-   - Autonomous Function Calling loop with automatic argument injection
-
-6. 🔬 AUTONOMOUS DEEP RESEARCH LABORATORY
-   - Formulates targeted research questions from open user requests
-   - Multi-source web crawling via DuckDuckGo and HTML parsers
-   - Quote verification engine: extracts verbatim sentences from sources
-   - Generates cited executive intelligence reports in reports/
-
-7. 🛡️ CRITICAL ACTION SAFETY GATE & UNDO ENGINE
-   - Human-in-the-loop authorization modal for irreversible operations (shutdown, format, wipe)
-   - Recoverable file deletions via Recycle Bin (Send2Trash)
-   - In-memory rollback stack for instant command reversal ('undo last action')
-
-8. 📊 REAL-TIME HARDWARE TELEMETRY & THREAD MONITORS
-   - Circular radial gauges: CPU, RAM, Disk C:, Dedicated GPU
-   - Per-core thread load monitoring, battery life, and storage capacity
-
-9. 📱 WIRELESS SMARTPHONE REMOTE BRIDGE
-   - FastAPI + WebSockets real-time server on port 8080
-   - Mobile-first responsive Cyberpunk HUD (control JARVIS from your phone over Wi-Fi)
-
-10. ⚡ 30 AUTONOMOUS TOOLS SUITE
-    - Instant Zero-Network Local Engine (<1 ms) for power, files, volume, and app launches
-    - Cognitive hybrid agents for coding, document inspection, and web automation
-
-=========================================================================================
->> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
-=========================================================================================
-""")
+    print("\n  " + "=" * 66)
+    print("   JARVIS Dynamic Island Edition — Live Architecture")
+    print("  " + "=" * 66)
+    print(f"   UI:        Standalone PyQt6 Morphing Dynamic Island ({theme_count} live themes)")
+    print("   Voice:     Edge-TTS neural speech + 16kHz DSP Google/Gemini hybrid STT")
+    print("   LLM:       Gemini fastest-first ladder + OpenAI/Groq/DeepSeek/Ollama/LM Studio")
+    print(f"   Tools:     {tool_count} auto-discovered autonomous actions")
+    print("   Gestures:  MediaPipe Hand Gesture controller (gesture_v3/)")
+    print("   Bridge:    Token-authenticated FastAPI + WebSocket dashboard")
+    print("   Created:   Soumya shrichandani")
+    print("  " + "=" * 66 + "\n")
 
 
 def main_menu() -> None:
     while True:
         clear_screen()
-        print(BANNER)
-        print(WATERMARK)
-        print("  [1] 🚀 Launch Primary JARVIS Holographic GUI")
-        print("  [2] 🔍 Run System Diagnostics & Dependency Audit")
-        print("  [3] 🔊 Test Voice Synthesis (TTS)")
-        print("  [4] 📱 Launch Standalone Remote Smartphone Dashboard")
-        print("  [5] 🏛️ View Architectural Documentation & Feature Matrix")
-        print("  [6] 📌 Create Windows Desktop Shortcut (.lnk)")
-        print("  [7] 🚪 Exit")
-        print("\n" + "-" * 70)
+        print_header()
+        print("  [1] Launch Dynamic Island GUI")
+        print("  [2] Run Full System Diagnostics")
+        print("  [3] Test Neural Voice (Edge-TTS)")
+        print("  [4] Launch Headless Remote Bridge")
+        print("  [5] View Live Architecture Summary")
+        print("  [0] Exit\n")
 
-        choice = input("Select an option [1-7]: ").strip()
+        try:
+            choice = input("  Select option [0-5]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n  Goodbye!")
+            break
 
         if choice == "1":
             launch_full_gui()
             break
         elif choice == "2":
             run_diagnostics()
-            input("Press Enter to continue...")
         elif choice == "3":
             test_speech()
-            input("Press Enter to continue...")
         elif choice == "4":
             launch_mobile_bridge()
         elif choice == "5":
             show_architecture()
-            input("Press Enter to continue...")
-        elif choice == "6":
-            generate_desktop_shortcut()
-        elif choice == "7":
-            print("\nExiting. At your service, Sir.\n")
+        elif choice == "0":
+            print("\n  Goodbye!")
+            break
+        else:
+            print(f"\n  [!] Invalid option '{choice}'. Choose 0-5.")
+
+        try:
+            input("  Press Enter to continue...")
+        except (EOFError, KeyboardInterrupt):
+            print("\n  Goodbye!")
             break
 
 

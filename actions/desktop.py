@@ -5,12 +5,19 @@ import json
 import shutil
 import subprocess
 import time
+import uuid
 import platform
 from pathlib import Path
 from datetime import datetime
 
-from core import outcome
-from core.undo import push_undo
+from config import get_desktop_dir as _get_desktop
+from core import outcome, safe_http
+from core.undo_system import GLOBAL_UNDO
+
+_WIN_HIDE: dict = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if platform.system() == "Windows" else {}
+)
 
 # pyautogui is gone from this file along with the generated-code sandbox that
 # was the only thing using it — see the note below. Nothing here drives the
@@ -24,46 +31,9 @@ def _get_base_dir() -> Path:
         return Path(sys.executable).parent
     return Path(__file__).resolve().parent.parent
 
-def _get_api_key() -> str:
-    from core.gemini import api_key
-    return api_key()
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  REMOVED IN MARK LVI: the generated-code path
-# ─────────────────────────────────────────────────────────────────────────────
-# This file used to carry three functions the rest of the project has no
-# equivalent of: `_ask_gemini_for_desktop_action` asked Gemini to write Python
-# for whatever the user described, `_build_sandbox` assembled a namespace, and
-# `_execute_generated_code` ran the result with exec().
-#
-# WHY IT WENT
-#     The sandbox was not one. Its rules — "NO subprocess", "NO file deletion",
-#     "NO import statements" — were sentences in a PROMPT, with nothing in the
-#     code enforcing any of them, and the namespace handed the generated code
-#     `getattr`, the real `pathlib.Path`, `pyautogui` and, on Windows, `ctypes`.
-#     Verified rather than assumed: from inside that namespace,
-#     `getattr(getattr(().__class__, "__bases__")[0], "__subclasses__")()`
-#     reaches `subprocess.Popen` in one line, and `Path.unlink` was never
-#     hidden at all. The only thing standing between a stray instruction and
-#     arbitrary code on the user's machine was the model choosing to behave.
-#
-#     It was also the one tool in this project that broke its own architecture.
-#     Every other one of the thirty-eight declares typed parameters and lets the
-#     model FILL THEM IN; this one asked the model to emit a program. The rest
-#     of the file — wallpaper, organize, clean, list, stats — was already doing
-#     it the right way, and those are what remain.
-#
-# WHAT REPLACED IT
-#     Nothing new, because nothing was missing. Typing, clicking, hotkeys,
-#     scrolling, screenshots and find-on-screen are `computer_control`; a
-#     multi-step job on the screen is the `screen_agent` plugin; files are
-#     `file_controller`. All of them are typed, checked and reversible in a way
-#     generated code never was.
-#
-#     An action this file does not recognise is now a failure that names the
-#     ones it does — the shape computer_settings has used since Mark LII —
-#     rather than a prompt asking a model to invent something.
+# Only typed actions remain: wallpaper management and desktop file organization.
+# An action this file does not recognise returns a failure listing the supported actions.
 
 
 _ACTIONS = ("wallpaper", "wallpaper_url", "current_wallpaper",
@@ -74,10 +44,7 @@ def _unknown(said: str) -> str:
     """An action this file does not have, answered with the ones it does.
 
     Spelling tolerance rather than a second model call: `difflib` matches
-    "organise" to "organize" and "wallpapers" to "wallpaper" in microseconds,
-    which is the same trick computer_settings uses for its fifty-six actions.
-    Where the old code sent an unrecognised string to Gemini to have Python
-    written for it, this says what is available and stops.
+    "organise" to "organize" and "wallpapers" to "wallpaper" in microseconds.
     """
     import difflib
     guess = difflib.get_close_matches(said.lower().strip(), _ACTIONS, n=1, cutoff=0.6)
@@ -90,8 +57,8 @@ def _unknown(said: str) -> str:
     return outcome.failed(
         "desktop_control",
         f"'{said}' is not something this tool does. It handles only: "
-        f"{', '.join(_ACTIONS)}. For typing, clicking or keyboard shortcuts "
-        f"use computer_control; for files use file_controller",
+        f"{', '.join(_ACTIONS)}. For typing or clicking use screen_interact; "
+        f"for files use file_controller",
         said=said,
     ) if said else outcome.failed(
         "desktop_control",
@@ -166,7 +133,7 @@ def _prepare(path: Path) -> tuple[Path | None, str]:
                       f"and Pillow is not installed to convert it - "
                       f"run: pip install pillow")
     try:
-        target = _keep_dir() / f"{path.stem}.jpg"
+        target = _keep_dir() / f"{path.stem}-{uuid.uuid4().hex[:8]}.jpg"
         with Image.open(path) as img:
             img.convert("RGB").save(target, "JPEG", quality=95)
         return target, ""
@@ -249,12 +216,18 @@ def _apply(path: Path) -> str:
             return ""
 
         if _OS == "Darwin":
-            script = ('tell application "System Events" to tell every desktop '
-                      f'to set picture to POSIX file "{path}"')
-            result = subprocess.run(["osascript", "-e", script],
-                                    capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace",
-                                    timeout=20)
+            result = subprocess.run(
+                [
+                    "osascript",
+                    "-e", "on run argv",
+                    "-e", 'tell application "System Events" to tell every desktop to set picture to POSIX file (item 1 of argv)',
+                    "-e", "end run",
+                    str(path),
+                ],
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=20,
+            )
             if result.returncode != 0:
                 detail = (result.stderr or "").strip().splitlines()
                 hint = detail[-1] if detail else "osascript refused the request"
@@ -266,7 +239,7 @@ def _apply(path: Path) -> str:
             return ""
 
         env = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
-        uri = f"file://{path}"
+        uri = path.as_uri()
 
         def _run(cmd: list[str]) -> str:
             done = subprocess.run(cmd, capture_output=True, text=True,
@@ -288,13 +261,14 @@ def _apply(path: Path) -> str:
             return ""
 
         if "kde" in env:
+            encoded_uri = json.dumps(uri)
             script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
     d = allDesktops[i];
     d.wallpaperPlugin = "org.kde.image";
     d.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
-    d.writeConfig("Image", "file://{path}");
+    d.writeConfig("Image", {encoded_uri});
 }}
 """
             for tool in ("qdbus", "qdbus6", "qdbus-qt6"):
@@ -419,10 +393,10 @@ def set_wallpaper(image_path: str) -> str:
     # wallpaper that is already showing costs nothing.
     if previous and Path(previous).exists():
         old = Path(previous)
-        push_undo(
-            f"wallpaper → {path.name}",
-            lambda: (f"Put {old.name} back." if not _apply(old)
-                     else f"Could not put {old.name} back."),
+        GLOBAL_UNDO.push(
+            "wallpaper",
+            f"wallpaper -> {path.name}",
+            lambda o=old: (not _apply(o)),
         )
 
     verdict = _verify(prepared, since)
@@ -460,29 +434,18 @@ def _sniff_extension(head: bytes, content_type: str) -> str:
 
 
 def set_wallpaper_from_url(url: str) -> str:
-    """Download the picture, KEEP it, then set it.
-
-    The previous version sent no User-Agent (a fair number of hosts answer that
-    with 403), trusted the URL's suffix for the format, and deleted the file
-    the moment it had been set.
-    """
-    import urllib.error
-    import urllib.request
-
+    """Download the picture safely (SSRF-protected), keep it permanently, then set it."""
     address = str(url or "").strip()
-    if not address.lower().startswith(("http://", "https://")):
-        return outcome.failed("set_wallpaper", "that is not a web address",
+    if not safe_http.is_http_url(address):
+        return outcome.failed("set_wallpaper", "that is not a valid http/https web address",
                               url=address)
     try:
-        request = urllib.request.Request(
-            address, headers={"User-Agent": "Mozilla/5.0 (compatible; JARVIS)",
-                              "Accept": "image/*,*/*"})
-        with urllib.request.urlopen(request, timeout=25) as response:
-            content_type = response.headers.get("Content-Type", "")
-            data = response.read(_MAX_DOWNLOAD + 1)
-    except urllib.error.HTTPError as e:
-        return outcome.failed("set_wallpaper",
-                              f"the server answered {e.code}", url=address)
+        data, content_type, _final = safe_http.safe_fetch(
+            address,
+            max_bytes=_MAX_DOWNLOAD,
+            timeout_s=25.0,
+            headers={"Accept": "image/*,*/*"},
+        )
     except Exception as e:                                  # noqa: BLE001
         return outcome.failed("set_wallpaper",
                               f"the image could not be downloaded: {e}",
@@ -496,7 +459,7 @@ def set_wallpaper_from_url(url: str) -> str:
                               f"what came back is not an image "
                               f"({content_type or 'unknown type'})", url=address)
 
-    target = _keep_dir() / f"wallpaper-{datetime.now():%Y%m%d-%H%M%S}{ext}"
+    target = _keep_dir() / f"wallpaper-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}{ext}"
     try:
         target.write_bytes(data)
     except OSError as e:
@@ -521,7 +484,7 @@ FILE_TYPE_MAP = {
     "Music":       {".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a"},
     "Archives":    {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"},
     "Code":        {".py", ".js", ".ts", ".html", ".css", ".json", ".xml",
-                    ".cpp", ".java", ".cs", ".go", ".rs", ".sh", ".php"},
+                    ".cpp", ".java", ".cs", ".go", ".rs", ".php"},
     "Executables": {".exe", ".msi", ".bat", ".cmd", ".sh", ".appimage", ".deb", ".rpm"},
 }
 
@@ -623,9 +586,19 @@ def clean_desktop() -> str:
 
 def get_desktop_stats() -> str:
     desktop    = _get_desktop()
-    files      = [i for i in desktop.iterdir() if i.is_file()]
-    folders    = [i for i in desktop.iterdir() if i.is_dir()]
-    total_size = sum(f.stat().st_size for f in files if f.exists())
+    files: list[Path] = []
+    folders: list[Path] = []
+    for item in desktop.iterdir():
+        if item.is_file():
+            files.append(item)
+        elif item.is_dir():
+            folders.append(item)
+    total_size = 0
+    for f in files:
+        try:
+            total_size += f.stat().st_size
+        except OSError:
+            pass
     size_str   = (
         f"{total_size / 1024:.1f} KB" if total_size < 1024 * 1024
         else f"{total_size / 1024 / 1024:.1f} MB"
@@ -715,7 +688,7 @@ def desktop_control(
         return f"Desktop control error: {e}"
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "desktop_control",
     "description": (
@@ -723,26 +696,18 @@ TOOL = {
         "it. Actions: wallpaper (needs 'path') | wallpaper_url (needs 'url') | "
         "current_wallpaper | organize (needs 'mode': by_type or by_date) | "
         "clean | list | stats. "
-        "For 'wallpaper', 'path' must be the real path of an existing image: "
-        "copy it exactly from the tool that produced it (generate_image says "
-        "where it saved), and if you do not have it, find the file with "
-        "file_controller action='find' first. The change is reversible, so "
-        "set it without asking first. "
-        "It does ONLY those. For typing, clicking, hotkeys, screenshots or "
-        "closing an application use computer_control; for opening one use "
-        "open_app; for reading, moving or deleting files use file_controller. "
+        "For 'wallpaper', 'path' must be the real path of an existing image; "
+        "if you do not have it, find the file with file_controller action='find' first. "
+        "The change is reversible, so set it without asking first. "
+        "For opening applications use app_launcher; for clicking or typing on screen "
+        "use screen_interact; for reading, moving or deleting files use file_controller. "
         "Read the status it returns: 'done' was confirmed, 'unverified' means "
-        "it was requested and could not be checked - say that rather than "
-        "claiming success - and 'ask' means nothing happened and the question "
-        "goes to the user first."
+        "it was requested and could not be checked, and 'ask' means nothing happened yet."
     ),
-    # Used in place of `description` only when a small model is on a tool
-    # budget - Gemini still gets the full text. See providers/schema.py.
     "brief": (
         "Desktop wallpaper and desktop-file tidying. Actions: wallpaper "
         "(path) | wallpaper_url (url) | current_wallpaper | organize (mode) | "
-        "clean | list | stats. Nothing else - typing and clicking are "
-        "computer_control."
+        "clean | list | stats."
     ),
     "parameters": {
         "type": "OBJECT",

@@ -12,19 +12,18 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Callable, Dict, List
 
-from config import get_first_name, get_user_name
+from config import get_first_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
 from core.llm_matrix import GLOBAL_LLM
 from core.local_commander import try_handle_local_command
-from core.memory_matrix import GLOBAL_MEMORY
-from core.safety_gate import GLOBAL_SAFETY_GATE
 from core.stt_engine import GLOBAL_STT
-from core.undo_system import GLOBAL_UNDO
 from core.voice_engine import GLOBAL_VOICE
 from core.wake_word import GLOBAL_WAKE
+
+_NOTIF_CFG_TTL_S = 30.0
 
 
 class JarvisEngine:
@@ -32,77 +31,159 @@ class JarvisEngine:
 
     def __init__(self):
         self._is_running = False
+        self._started = False
         self._log_callbacks: List[Callable[[str, str], None]] = []
         self._status_callbacks: List[Callable[[str], None]] = []
         self._message_callbacks: List[Callable[[str, str], None]] = []
         self._tool_callbacks: List[Callable[[str, Dict, ToolExecutionResult], None]] = []
         self._alert_callbacks: List[Callable[[str, str, str, str], None]] = []
+        self._snip_callbacks: List[Callable[[str], None]] = []
         self._last_activity_mono: float = time.monotonic()
+        self._cmd_queue: queue.Queue = queue.Queue()
+        self._dispatch_thread: threading.Thread | None = None
+        self._notif_cfg_cache: Dict = {}
+        self._notif_cfg_ts: float = 0.0
+        self._hooks_registered = False
+        self._routines_engine = None
         self._lock = threading.Lock()
 
     def add_log_callback(self, cb: Callable[[str, str], None]) -> None:
-        self._log_callbacks.append(cb)
+        with self._lock:
+            self._log_callbacks.append(cb)
 
     def add_status_callback(self, cb: Callable[[str], None]) -> None:
-        self._status_callbacks.append(cb)
+        with self._lock:
+            self._status_callbacks.append(cb)
 
     def add_message_callback(self, cb: Callable[[str, str], None]) -> None:
-        self._message_callbacks.append(cb)
+        with self._lock:
+            self._message_callbacks.append(cb)
 
     def add_tool_callback(self, cb: Callable[[str, Dict, ToolExecutionResult], None]) -> None:
-        self._tool_callbacks.append(cb)
+        with self._lock:
+            self._tool_callbacks.append(cb)
 
     def add_alert_callback(self, cb: Callable[[str, str, str, str], None]) -> None:
         """Receives (category, title, message, severity) alerts for toasts & HUD."""
-        self._alert_callbacks.append(cb)
+        with self._lock:
+            self._alert_callbacks.append(cb)
+
+    def add_snip_callback(self, cb: Callable[[str], None]) -> None:
+        """Receives a question string when the user asks for an interactive screen snip."""
+        with self._lock:
+            self._snip_callbacks.append(cb)
+
+    def _emit_message(self, role: str, text: str) -> None:
+        with self._lock:
+            cbs = list(self._message_callbacks)
+        for cb in cbs:
+            try:
+                cb(role, text)
+            except Exception as exc:
+                print(f"[Engine] Message callback error: {exc}")
+
+    def request_snip(self, question: str = "") -> bool:
+        """Triggers the main-thread SnipOverlay picker. Returns True if a listener is attached."""
+        with self._lock:
+            cbs = list(self._snip_callbacks)
+        if not cbs:
+            return False
+        for cb in cbs:
+            try:
+                cb(question)
+            except Exception as exc:
+                print(f"[Engine] Snip callback error: {exc}")
+        return True
 
     def emit_alert(self, category: str, title: str, message: str, severity: str = "info") -> None:
         self.log(f"[{category.upper()}] {title}: {message}", "ALERT")
-        for cb in self._alert_callbacks:
+        with self._lock:
+            cbs = list(self._alert_callbacks)
+        for cb in cbs:
             try:
                 cb(category, title, message, severity)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[Engine] Alert callback error: {exc}")
 
     def log(self, message: str, level: str = "INFO") -> None:
         timestamp = time.strftime("%H:%M:%S")
         formatted = f"[{timestamp}] [{level}] {message}"
         print(formatted)
-        for cb in self._log_callbacks:
+        with self._lock:
+            cbs = list(self._log_callbacks)
+        for cb in cbs:
             try:
                 cb(level, formatted)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[Engine] Log callback error: {exc}")
 
     def set_status(self, status: str) -> None:
-        for cb in self._status_callbacks:
+        with self._lock:
+            cbs = list(self._status_callbacks)
+        for cb in cbs:
             try:
                 cb(status)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[Engine] Status callback error: {exc}")
+
+    def _restore_idle_status(self) -> None:
+        """Restores LISTENING/STANDBY without clobbering VOCALIZING or OFFLINE."""
+        with self._lock:
+            running = self._is_running
+        if not running or GLOBAL_VOICE.is_speaking:
+            return
+        self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY (SAY 'HEY JARVIS')")
+
+    def _get_notifications_cfg(self) -> Dict:
+        now = time.monotonic()
+        with self._lock:
+            if self._notif_cfg_ts > 0 and (now - self._notif_cfg_ts) < _NOTIF_CFG_TTL_S:
+                return dict(self._notif_cfg_cache)
+        try:
+            from config import load_config
+            cfg = dict(load_config().get("notifications", {}) or {})
+        except Exception as exc:
+            self.log(f"Notification config read error: {exc}", "WARN")
+            with self._lock:
+                return dict(self._notif_cfg_cache)
+        with self._lock:
+            self._notif_cfg_cache = cfg
+            self._notif_cfg_ts = now
+        return dict(cfg)
 
     # =========================================================================================
     # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
     # =========================================================================================
 
     def start(self) -> None:
-        """Initializes all hardware listeners, action discovery, and background loops."""
-        self._is_running = True
+        """Initializes all hardware listeners, action discovery, and background loops (idempotent)."""
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+            self._is_running = True
+            register_hooks = not self._hooks_registered
+            self._hooks_registered = True
+
         self.log("Initializing JARVIS core systems (By Soumya shrichandani)...")
 
         # 1. Discover all tools & plugins
         tool_count = GLOBAL_REGISTRY.discover_all()
         self.log(f"Autonomous Tool Registry: {tool_count} actions successfully loaded.", "SUCCESS")
 
-        # 2. Hook speech recognition to wake word & LLM processing
-        GLOBAL_STT.add_transcript_callback(self._on_user_speech)
-        GLOBAL_WAKE.add_state_callback(self._on_wake_state)
+        # 2. Hook speech recognition, wake word, and voice speaking state once
+        if register_hooks:
+            GLOBAL_STT.add_transcript_callback(self._on_user_speech)
+            GLOBAL_WAKE.add_state_callback(self._on_wake_state)
+            GLOBAL_VOICE.add_speaking_callback(self._on_voice_speaking_state)
 
-        # 3. Hook voice speaking state to pause microphone (echo prevention)
-        GLOBAL_VOICE.add_speaking_callback(self._on_voice_speaking_state)
+        # 3. Start single serialized command dispatch worker
+        worker = threading.Thread(target=self._dispatch_loop, daemon=True, name="JarvisDispatch")
+        with self._lock:
+            self._dispatch_thread = worker
+        worker.start()
 
-        # 4. Start audio stream & pre-warm LLM client
-        GLOBAL_AUDIO_MANAGER.start_stream()
+        # 4. Start STT as the SINGLE microphone owner and pre-warm LLM client
         stt_ok = GLOBAL_STT.start()
         if not stt_ok:
             self.log("Voice microphone listener could not start; text terminal remains active.", "WARN")
@@ -112,25 +193,49 @@ class JarvisEngine:
         self._attach_routines()
 
         self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY")
-        self.log(f"JARVIS is fully operational and standing by, {get_user_name()}.", "READY")
+        self.log(f"JARVIS is fully operational and standing by, {get_first_name()}.", "READY")
 
     def stop(self) -> None:
         """Gracefully shuts down audio and background threads."""
-        self._is_running = False
+        with self._lock:
+            was_running = self._is_running
+            self._is_running = False
+            self._started = False
+            routines_eng = self._routines_engine
+            self._routines_engine = None
+            dispatch_th = self._dispatch_thread
+            self._dispatch_thread = None
+
+        self._cmd_queue.put(None)
+        if dispatch_th is not None and dispatch_th is not threading.current_thread():
+            dispatch_th.join(timeout=1.5)
+        if routines_eng is not None:
+            try:
+                routines_eng.shutdown()
+            except Exception as exc:
+                print(f"[Engine] Routines shutdown notice: {exc}")
+
         GLOBAL_STT.stop()
         GLOBAL_AUDIO_MANAGER.stop_stream()
         GLOBAL_VOICE.stop()
         GLOBAL_WAKE.shutdown()
-        self.set_status("OFFLINE")
-        self.log("JARVIS powered down.", "SYSTEM")
+        if was_running:
+            self.set_status("OFFLINE")
+            self.log("JARVIS powered down.", "SYSTEM")
 
     def _on_wake_state(self, is_awake: bool) -> None:
-        if not GLOBAL_VOICE._is_speaking:
+        with self._lock:
+            running = self._is_running
+        if running and not GLOBAL_VOICE.is_speaking:
             self.set_status("LISTENING" if is_awake else "STANDBY (SAY 'HEY JARVIS')")
 
     def _on_voice_speaking_state(self, is_speaking: bool) -> None:
-        """Pauses STT listening while speaking to prevent self-echo."""
-        GLOBAL_STT.set_paused(is_speaking)
+        """Pauses STT listening while speaking to prevent self-echo, with brief tail settle."""
+        GLOBAL_STT.set_paused(is_speaking, settle_seconds=0.0 if is_speaking else 0.18)
+        with self._lock:
+            running = self._is_running
+        if not running:
+            return
         if is_speaking:
             self.set_status("VOCALIZING")
         else:
@@ -139,7 +244,8 @@ class JarvisEngine:
     def _on_user_speech(self, text: str) -> None:
         """Handles spoken input from microphone."""
         self.log(f"Acoustic input detected: '{text}'", "AUDIO")
-        self._last_activity_mono = time.monotonic()
+        with self._lock:
+            self._last_activity_mono = time.monotonic()
 
         should_process, command = GLOBAL_WAKE.process_utterance(text)
         if not should_process:
@@ -154,7 +260,7 @@ class JarvisEngine:
 
     def process_command(self, user_text: str, source: str = "text") -> None:
         """
-        Main command execution pipeline.
+        Main command execution pipeline (serialized through a single worker queue).
         FIRST checks for instant local OS & hardware tasks.
         ONLY falls through to cloud cognitive models if user asks a general knowledge/creative query.
         """
@@ -163,52 +269,80 @@ class JarvisEngine:
             return
 
         self.log(f"Processing command [{source}]: {clean_input}", "CMD")
-        self._last_activity_mono = time.monotonic()
+        if source != "routine":
+            with self._lock:
+                self._last_activity_mono = time.monotonic()
+            GLOBAL_WAKE.wake("command")
 
-        # Keep awake on manual/text interaction too
-        GLOBAL_WAKE.wake("command")
-
-        # Emit user message to chat UI
-        for cb in self._message_callbacks:
-            try:
-                cb("user", clean_input)
-            except Exception:
-                pass
+        self._emit_message("user", clean_input)
 
         def tool_notify(tool_name: str, args: Dict, result: ToolExecutionResult):
             self.log(f"Executed: {tool_name} -> {result.status.upper()} ({result.message})", "TOOL")
-            for cb in self._tool_callbacks:
+            with self._lock:
+                cbs = list(self._tool_callbacks)
+            for cb in cbs:
                 try:
                     cb(tool_name, args, result)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"[Engine] Tool callback error: {exc}")
 
-        threading.Thread(
-            target=self._dispatch_worker,
-            args=(clean_input, source, tool_notify),
-            daemon=True
-        ).start()
+        with self._lock:
+            running = self._is_running
+        if running:
+            self._cmd_queue.put((clean_input, source, tool_notify))
+        else:
+            # Allow direct invocation before start() (e.g. unit checks) without hanging.
+            self._dispatch_worker(clean_input, source, tool_notify)
+
+    def _dispatch_loop(self) -> None:
+        while True:
+            item = self._cmd_queue.get()
+            try:
+                if item is None:
+                    return
+                with self._lock:
+                    running = self._is_running
+                if not running:
+                    continue
+                user_text, source, tool_notify = item
+                self._dispatch_worker(user_text, source, tool_notify)
+            except Exception as exc:
+                self.log(f"Dispatch loop error: {exc}", "ERROR")
+            finally:
+                self._cmd_queue.task_done()
 
     def _dispatch_worker(self, user_text: str, source: str, tool_notify: Callable) -> None:
         # ── STEP 1: LOCAL COMMAND DISPATCH ──────────────────────────────────────
+        local_acted = False
+
+        def tracked_notify(tool_name: str, args: Dict, result: ToolExecutionResult):
+            nonlocal local_acted
+            local_acted = True
+            tool_notify(tool_name, args, result)
+
         try:
-            local_result = try_handle_local_command(user_text, tool_notify)
+            local_result = try_handle_local_command(user_text, tracked_notify)
             if local_result is not None:
-                reply, tool_name, result = local_result
+                reply, _tool_name, _result = local_result
                 GLOBAL_LLM.record_turn(user_text, reply)
-                for cb in self._message_callbacks:
-                    try:
-                        cb("assistant", reply)
-                    except Exception:
-                        pass
+                self._emit_message("assistant", reply)
                 self.speak(reply)
-                self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY (SAY 'HEY JARVIS')")
+                self._restore_idle_status()
                 return
         except Exception as exc:
             self.log(f"Local dispatch error: {exc}", "ERROR")
+            if local_acted:
+                msg = f"Ah {get_first_name()}, I started that action but hit a snag finishing it."
+                self._emit_message("assistant", msg)
+                self.speak(msg)
+                self._restore_idle_status()
+                return
 
         # ── STEP 2: COGNITIVE LLM MATRIX ────────────────────────────────────────
-        self.set_status("THINKING")
+        with self._lock:
+            running = self._is_running
+        if running:
+            self.set_status("THINKING")
         self._execute_cognitive_worker(user_text, source, tool_notify)
 
     def _execute_cognitive_worker(self, user_text: str, source: str, tool_notify: Callable) -> None:
@@ -218,20 +352,14 @@ class JarvisEngine:
                 stream_callback=None,
                 tool_callback=tool_notify
             )
-
-            for cb in self._message_callbacks:
-                try:
-                    cb("assistant", reply)
-                except Exception:
-                    pass
-
+            self._emit_message("assistant", reply)
             self.speak(reply)
         except Exception as exc:
             err = f"Cognitive processing error: {exc}"
             self.log(err, "ERROR")
             self.speak(f"Ah {get_first_name()}, hit a quick snag with that one.")
         finally:
-            self.set_status("LISTENING")
+            self._restore_idle_status()
 
     def speak(self, text: str, priority: bool = False) -> None:
         GLOBAL_VOICE.speak(text, priority=priority)
@@ -239,13 +367,13 @@ class JarvisEngine:
     def _startup_notification_briefing(self) -> None:
         """Reads all unread app/email notifications shortly after startup and delivers an executive summary."""
         time.sleep(1.2)
-        if not self._is_running:
-            return
+        with self._lock:
+            if not self._is_running:
+                return
         try:
-            from config import load_config
             from actions.notifications import build_startup_briefing
 
-            n_cfg = load_config().get("notifications", {})
+            n_cfg = self._get_notifications_cfg()
             if not n_cfg.get("enabled", True):
                 return
 
@@ -254,14 +382,9 @@ class JarvisEngine:
             if not briefing:
                 return
 
-            spoken, toast_title, toast_body, count = briefing
+            spoken, toast_title, toast_body, _count = briefing
             self.emit_alert("proactive", toast_title, toast_body, "info")
-            for cb in self._message_callbacks:
-                try:
-                    cb("assistant", spoken)
-                except Exception:
-                    pass
-            GLOBAL_LLM.record_turn("[Startup Notification Sync]", spoken)
+            self._emit_message("assistant", spoken)
 
             if n_cfg.get("announce_on_startup", True) and not GLOBAL_AUDIO_MANAGER.is_muted:
                 self.speak(spoken)
@@ -280,13 +403,14 @@ class JarvisEngine:
         # Warm up baseline psutil cpu_percent sample
         try:
             monitor.check_structured()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.log(f"SystemMonitor warm-up notice: {exc}", "INFO")
 
-        while self._is_running:
+        while True:
             time.sleep(6.0)
-            if not self._is_running:
-                break
+            with self._lock:
+                if not self._is_running:
+                    break
             try:
                 alerts = monitor.check_structured()
                 for item in alerts:
@@ -297,16 +421,15 @@ class JarvisEngine:
                         item.get("severity", "warning")
                     )
                     if item.get("severity") == "critical" and not GLOBAL_AUDIO_MANAGER.is_muted:
-                        self.speak(f"{get_user_name()}, {item.get('message', '')}")
+                        self.speak(f"{get_first_name()}, {item.get('message', '')}")
             except Exception as exc:
                 self.log(f"Health monitor check error: {exc}", "WARN")
 
             # Live Windows notification watcher (lightweight read-only DB diff)
             try:
-                from config import load_config
                 from actions.notifications import poll_new_incoming_notifications
 
-                n_cfg = load_config().get("notifications", {})
+                n_cfg = self._get_notifications_cfg()
                 if n_cfg.get("enabled", True):
                     fresh_notifs = poll_new_incoming_notifications()
                     for item in fresh_notifs[:3]:
@@ -320,7 +443,7 @@ class JarvisEngine:
                             n_cfg.get("live_voice_alerts", False)
                             and GLOBAL_WAKE.is_awake
                             and not GLOBAL_AUDIO_MANAGER.is_muted
-                            and not GLOBAL_VOICE._is_speaking
+                            and not GLOBAL_VOICE.is_speaking
                         ):
                             speak_line = (
                                 f"New {app_label} notification from {sender}."
@@ -340,23 +463,23 @@ class JarvisEngine:
             proactive = ProactiveEngine()
 
             def _ready() -> bool:
-                return self._is_running and GLOBAL_WAKE.is_awake and not GLOBAL_VOICE._is_speaking
+                with self._lock:
+                    running = self._is_running
+                return running and GLOBAL_WAKE.is_awake and not GLOBAL_VOICE.is_speaking
 
             def _idle() -> float:
-                return max(0.0, time.monotonic() - self._last_activity_mono)
+                with self._lock:
+                    last = self._last_activity_mono
+                return max(0.0, time.monotonic() - last)
 
             def _say(text: str) -> None:
                 clean = (text or "").strip()
                 if not clean:
                     return
                 self.emit_alert("reminder", "Reminder", clean, "warning")
-                for cb in self._message_callbacks:
-                    try:
-                        cb("assistant", f"Reminder: {clean}")
-                    except Exception:
-                        pass
+                self._emit_message("assistant", f"Reminder: {clean}")
                 if not GLOBAL_AUDIO_MANAGER.is_muted:
-                    self.speak(f"Hey {get_user_name()}, reminder: {clean}")
+                    self.speak(f"Hey {get_first_name()}, reminder: {clean}")
 
             def _prompt(text: str) -> None:
                 if text and text.strip():
@@ -370,17 +493,22 @@ class JarvisEngine:
                         from memory.memory_manager import load_memory
                         mem = load_memory()
                         focuses = (opts or {}).get("focuses") or []
+                        recent_turns = [
+                            f"{m['role']}: {m['content']}"
+                            for m in GLOBAL_LLM.recent_history(6)
+                        ]
                         prompt = proactive.build_prompt(
                             memory=mem,
                             monitors=None,
-                            recent_turns=[
-                                f"{m['role']}: {m['content']}"
-                                for m in GLOBAL_LLM._conversation_history[-6:]
-                            ],
+                            recent_turns=recent_turns,
                             focuses=focuses,
                         )
                         proactive.mark_triggered()
-                        reply = GLOBAL_LLM.generate_response(prompt)
+                        instruction = (
+                            f"You are Jarvis, {get_first_name()}'s warm casual friend. "
+                            "Write a single short spoken check-in sentence in plain English with no markdown."
+                        )
+                        reply = GLOBAL_LLM.generate_plain_text(instruction, prompt, max_tokens=120)
                         if reply and len(reply.strip()) > 3:
                             self.emit_alert("proactive", "Jarvis Check-In", reply.strip(), "info")
                             if not GLOBAL_AUDIO_MANAGER.is_muted:
@@ -389,6 +517,9 @@ class JarvisEngine:
                         self.log(f"Proactive check-in notice: {exc}", "INFO")
                 elif name == "briefing":
                     self.process_command("morning briefing", source="routine")
+                elif name == "news_watch":
+                    # Legacy routine from older builds; no longer seeded or polled here.
+                    return
 
             host = routines_desktop.CallbackHost(
                 ready=_ready,
@@ -398,7 +529,11 @@ class JarvisEngine:
                 builtin=_builtin,
                 log=lambda m: self.log(m, "ROUTINE"),
             )
-            routines_desktop.attach(host, log=lambda m: self.log(m, "ROUTINE"))
+            eng = routines_desktop.attach(host, log=lambda m: self.log(m, "ROUTINE"))
+            with self._lock:
+                self._routines_engine = eng
+            if eng is not None:
+                eng.session_started(GLOBAL_WAKE.is_awake)
         except Exception as exc:
             self.log(f"Routines attachment notice: {exc}", "WARN")
 

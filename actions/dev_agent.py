@@ -1,3 +1,6 @@
+import os
+import platform
+import shlex
 import subprocess
 import sys
 import hashlib
@@ -8,6 +11,10 @@ import threading
 import time
 from pathlib import Path
 
+from config import get_desktop_dir, get_user_name
+from core import gemini
+from core.undo_system import GLOBAL_UNDO
+
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -16,45 +23,21 @@ def get_base_dir():
 
 
 BASE_DIR         = get_base_dir()
-API_CONFIG_PATH  = BASE_DIR / "config" / "api_keys.json"
-from config import get_desktop_dir
 PROJECTS_DIR     = get_desktop_dir() / "JarvisProjects"
 MAX_FIX_ATTEMPTS = 5
-# Model choice, timeout and fallback ladder all live in core/gemini.py.
-from core import gemini
-
 MODEL_PLANNER    = gemini.SMART
 MODEL_WRITER     = gemini.SMART
-
-def _get_api_key() -> str:
-    from core.gemini import api_key
-    return api_key()
-
-
-
-def _coding_provider() -> str:
-    """The service chosen under ENGINE & PROVIDERS → CODING, or ''."""
-    try:
-        from memory.config_manager import get_coding_provider
-        return get_coding_provider()
-    except Exception:
-        return ""
+_CNW: dict = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if platform.system() == "Windows" else {}
+)
 
 
 def _get_model(model_name: str = gemini.SMART):
-    """Planning and writing whole files — the reasoning tier, and a long
-    deadline because the answer is a source file rather than a sentence.
-
-    A coding model chosen in the panel is tried first, with the Gemini ladder
-    behind it. Its deadline is longer still: a reasoning model thinks before
-    it writes, and a whole file from one routinely takes past a minute."""
-    provider = _coding_provider()
-
+    """Planning and writing whole files via the Gemini ladder."""
     class _W:
         def generate_content(self, contents):
-            resp = gemini.call(contents, tier=model_name,
-                               timeout_ms=180000 if provider else 60000,
-                               provider=provider)
+            resp = gemini.call(contents, tier=model_name, timeout_ms=60000)
             if resp is None:
                 raise RuntimeError("every model on the ladder failed")
             return resp
@@ -252,7 +235,10 @@ Code for {file_path}:"""
         response = model.generate_content(prompt)
         code = _strip_fences(response.text)
 
-        full_path = project_dir / file_path
+        rel = _safe_rel(project_dir.resolve(), file_path)
+        if rel is None:
+            raise ValueError(f"Unsafe output path rejected: {file_path!r}")
+        full_path = project_dir / rel
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_text(code, encoding="utf-8")
 
@@ -273,7 +259,7 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
         pkg_name = re.split(r"[>=<!]", dep)[0].strip()
         result = subprocess.run(
             [sys.executable, "-m", "pip", "show", pkg_name],
-            capture_output=True, text=True
+            capture_output=True, text=True, timeout=30, **_CNW
         )
         if result.returncode != 0:
             to_install.append(dep)
@@ -289,7 +275,7 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
             [sys.executable, "-m", "pip", "install"] + to_install,
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            timeout=120, cwd=str(project_dir)
+            timeout=120, cwd=str(project_dir), **_CNW
         )
         if result.returncode == 0:
             return f"Installed: {', '.join(to_install)}"
@@ -300,31 +286,41 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
         return f"Install error (non-fatal): {e}"
 
 def _open_vscode(project_dir: Path) -> bool:
-    vscode_candidates = [
-        "code",
-        rf"C:\Users\{Path.home().name}\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd",
-        r"C:\Program Files\Microsoft VS Code\bin\code.cmd",
-    ]
-    for cmd in vscode_candidates:
+    candidates: list[str] = []
+    which_code = shutil.which("code")
+    if which_code:
+        candidates.append(which_code)
+    if platform.system() == "Windows":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        pf = os.environ.get("ProgramFiles", "")
+        if local_app:
+            candidates.append(str(Path(local_app) / "Programs" / "Microsoft VS Code" / "bin" / "code.cmd"))
+        if pf:
+            candidates.append(str(Path(pf) / "Microsoft VS Code" / "bin" / "code.cmd"))
+    for cmd in candidates:
+        if not cmd or not Path(cmd).exists():
+            continue
         try:
             subprocess.Popen(
                 [cmd, str(project_dir)],
-                shell=True,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
+                stderr=subprocess.DEVNULL,
+                **_CNW,
             )
-            time.sleep(1.5)
-            print(f"[DevAgent] 💻 VSCode opened: {project_dir}")
+            time.sleep(1.0)
+            print(f"[DevAgent] VSCode opened: {project_dir}")
             return True
         except Exception:
             continue
     return False
 
 def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
-    print(f"[DevAgent] 🚀 Running: {run_command}")
+    print(f"[DevAgent] Running: {run_command}")
     try:
-        parts = run_command.split()
-        if parts[0].lower() == "python":
+        parts = shlex.split(run_command, posix=(platform.system() != "Windows"))
+        if not parts:
+            return "Run error: empty command."
+        if Path(parts[0]).stem.lower() in ("python", "python3"):
             parts[0] = sys.executable
 
         result = subprocess.run(
@@ -332,7 +328,8 @@ def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             timeout=timeout,
-            cwd=str(project_dir)
+            cwd=str(project_dir),
+            **_CNW,
         )
 
         stdout = result.stdout.strip()
@@ -369,7 +366,7 @@ def _try_auto_install(error_output: str, project_dir: Path) -> bool:
             [sys.executable, "-m", "pip", "install", pkg],
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            timeout=60, cwd=str(project_dir)
+            timeout=60, cwd=str(project_dir), **_CNW
         )
         return result.returncode == 0
     except Exception:
@@ -450,12 +447,16 @@ Fixed code for {fix_path}:"""
             response = model.generate_content(prompt)
             fixed = _strip_fences(response.text)
 
-            full_path = project_dir / fix_path
+            rel_fix = _safe_rel(project_dir.resolve(), fix_path)
+            if rel_fix is None:
+                print(f"[DevAgent] Skipped unsafe fix path: {fix_path!r}")
+                continue
+            full_path = project_dir / rel_fix
             full_path.parent.mkdir(parents=True, exist_ok=True)
             full_path.write_text(fixed, encoding="utf-8")
 
-            updated_codes[fix_path] = fixed
-            print(f"[DevAgent] 🔧 Fixed: {fix_path}")
+            updated_codes[rel_fix] = fixed
+            print(f"[DevAgent] Fixed: {rel_fix}")
 
         except Exception as e:
             if _is_rate_limit(e):
@@ -476,15 +477,14 @@ def _build_project(
     def log(msg: str):
         _log(player, msg)
 
-    provider = _coding_provider()
-    log(f"Coding with {provider.partition('@')[2] or provider}, Gemini as backup."
-        if provider else "Coding with the background-request models.")
+    user = get_user_name()
+    log("Coding with Gemini models.")
     _update("planning")
     log("Planning project structure...")
     try:
         plan = _plan_project(description, language)
     except RateLimitError:
-        msg = "Rate limit reached, sir. Please try again in a moment."
+        msg = f"Rate limit reached, {user}. Please try again in a moment."
         if speak: speak(msg)
         return msg
     except ValueError as e:
@@ -555,7 +555,7 @@ def _build_project(
                 break
 
     if not file_codes:
-        msg = "I could not write any project files, sir."
+        msg = f"I could not write any project files, {user}."
         if speak: speak(msg)
         return msg
 
@@ -578,7 +578,7 @@ def _build_project(
 
         if not _has_error(last_output, run_command):
             msg = (
-                f"Project '{proj_name}' is working, sir. "
+                f"Project '{proj_name}' is working, {user}. "
                 f"Built in {attempt} attempt{'s' if attempt > 1 else ''}. "
                 f"Saved to: {project_dir}"
             )
@@ -621,7 +621,7 @@ def _build_project(
             log(f"Fix step failed: {e}")
 
     msg = (
-        f"I couldn't fully fix '{proj_name}' after {MAX_FIX_ATTEMPTS} attempts, sir. "
+        f"I couldn't fully fix '{proj_name}' after {MAX_FIX_ATTEMPTS} attempts, {user}. "
         f"Project is saved at {project_dir} — open it in VSCode and check manually."
     )
     if speak: speak(msg)
@@ -774,7 +774,7 @@ def _resolve_folder(raw: str) -> Path | None:
     raw = (raw or "").strip().strip('"')
     if not raw:
         return None
-    for cand in (Path(raw).expanduser(), Path.home() / "Desktop" / raw,
+    for cand in (Path(raw).expanduser(), get_desktop_dir() / raw,
                  Path.home() / raw):
         try:
             if cand.is_dir():
@@ -786,15 +786,30 @@ def _resolve_folder(raw: str) -> Path | None:
 
 def _refusal(folder: Path) -> str:
     """Why this folder must not be handed to a model to rewrite, or ''."""
+    user = get_user_name()
+    resolved = folder.resolve()
     home = Path.home().resolve()
-    if folder == home or folder.parent == folder:
-        return "That is your whole home folder or a drive — pick a project folder inside it, sir."
-    low = str(folder).lower().replace("\\", "/")
-    for bad in ("/windows", "/program files", "/programdata", "/usr/", "/system/"):
-        if bad in low + "/":
-            return "That is a system folder, sir — I will not let a model rewrite it."
-    if folder in {(home / n).resolve() for n in ("Desktop", "Documents", "Downloads")}:
-        return "That is a whole personal folder, sir — pick the project folder inside it."
+    if resolved == home or resolved.parent == resolved:
+        return f"That is your whole home folder or a drive — pick a project folder inside it, {user}."
+    sys_dirs = [
+        os.environ.get("SystemRoot", ""),
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+        os.environ.get("PROGRAMDATA", ""),
+        "/usr", "/System", "/etc", "/bin", "/sbin", "/boot",
+    ]
+    for d in sys_dirs:
+        if not d:
+            continue
+        try:
+            dp = Path(d).resolve()
+            if resolved == dp or resolved.is_relative_to(dp):
+                return f"That is a system folder, {user} — I will not let a model rewrite it."
+        except OSError:
+            continue
+    personal = {get_desktop_dir().resolve(), (home / "Documents").resolve(), (home / "Downloads").resolve()}
+    if resolved in personal:
+        return f"That is a whole personal folder, {user} — pick the project folder inside it."
     return ""
 
 
@@ -1224,9 +1239,13 @@ def _test_and_fix(folder: Path, written: dict[str, str], changes: list,
         # A file already failing a rule is rewritten anyway; running it first
         # would only spend up to half a minute watching it freeze.
         to_run = {r: t for r, t in written.items() if r not in problems}
-        for rel, p in runtime_problems(folder, to_run, originals, stack,
-                                       log=lambda m: _log(player, m)).items():
-            problems[rel] = (problems.get(rel, "") + " " + p).strip()
+        harness = Path(__file__).resolve().parent.parent / "core" / "_smoke_harness.py"
+        if harness.exists():
+            for rel, p in runtime_problems(folder, to_run, originals, stack,
+                                           log=lambda m: _log(player, m)).items():
+                problems[rel] = (problems.get(rel, "") + " " + p).strip()
+        else:
+            _log(player, "Runtime smoke harness unavailable; skipping isolated runtime checks.")
         if stack.get("test_cmd") and not problems:
             _log(player, f"Running the project's own tests ({stack['test_name']})…")
             broke = test_regressions(baseline, run_tests(folder, stack))
@@ -1271,14 +1290,13 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
     """Plan, back up, write, check, fix, register undo. Runs to completion and
     returns the summary; the caller decides whether that is on a thread."""
     started = time.monotonic()
-    provider = _coding_provider()
-    who = provider.partition("@")[2] or provider or "the background-request models"
-    _log(player, f"Improving '{folder.name}' with {who}…")
+    user = get_user_name()
+    _log(player, f"Improving '{folder.name}' with Gemini…")
 
     _update("reading")
     tree, texts, outlines = _scan(folder)
     if not texts:
-        return f"I found no readable source files in '{folder.name}', sir."
+        return f"I found no readable source files in '{folder.name}', {user}."
     _log(player, f"Read {len(texts)} of {len(tree)} files"
                  + (f", outlined {len(outlines)} large ones." if outlines else "."))
     context = _context(tree, texts, _CONTEXT_CHARS, outlines)
@@ -1320,7 +1338,7 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
     try:
         plan = _plan_changes(folder, instruction, context)
     except Exception as e:
-        return f"Planning failed, sir: {str(e)[:200]}"
+        return f"Planning failed, {user}: {str(e)[:200]}"
 
     from core.code_checks import Protection
     protection = Protection(folder)
@@ -1347,7 +1365,7 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
     plan["changes"] = changes
     summary = str(plan.get("summary") or "").strip()
     if not changes:
-        return summary or "I could not work out a change to make, sir."
+        return summary or f"I could not work out a change to make, {user}."
     with _state_lock:
         if _JOB:                  # absent when called outside a background job
             _JOB["files"] = {c["path"]: {"action": c["action"],
@@ -1396,7 +1414,7 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
         _update(file=rel, file_state="done")
 
     if not written:
-        return ("I planned the change but could not write any of it, sir. "
+        return (f"I planned the change but could not write any of it, {user}. "
                 "Nothing in the folder was touched.")
 
     # Check that the files fit each other, then that each one parses.
@@ -1472,8 +1490,7 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
         return f"Put '{folder.name}' back as it was before the change."
 
     try:
-        from core.undo import push_undo
-        push_undo(f"changes to {folder.name}", restore)
+        GLOBAL_UNDO.push("dev_agent", f"changes to {folder.name}", restore)
     except Exception:
         pass
 
@@ -1517,18 +1534,19 @@ def _start_improve(folder_raw: str, instruction: str, speak=None, player=None) -
     on its own thread, the assistant says it has started, and the result is
     handed back into the conversation when it is ready."""
     global _job_name
+    user = get_user_name()
     folder = _resolve_folder(folder_raw)
     if folder is None:
-        return ("I need a project folder for that, sir — drop one into the upload "
+        return (f"I need a project folder for that, {user} — drop one into the upload "
                 "box, or tell me its path.")
     why = _refusal(folder)
     if why:
         return why
     if not _job_lock.acquire(blocking=False):
-        return f"I am still working on '{_job_name}', sir. One folder at a time."
+        return f"I am still working on '{_job_name}', {user}. One folder at a time."
     _job_name = folder.name
 
-    who = _coding_provider().partition("@")[2] or "the coding model"
+    who = "Gemini"
     _new_job(folder, who, instruction, player, kind="improve")
     return _run_job(lambda: _improve_folder(folder, instruction, player),
                     folder.name, who, speak, player)
@@ -1578,11 +1596,12 @@ def _start_build(description: str, language: str, project_name: str,
                  timeout: int, speak=None, player=None) -> str:
     """A new project, built in the background like a folder job."""
     global _job_name
+    user = get_user_name()
     if not _job_lock.acquire(blocking=False):
-        return f"I am still working on '{_job_name}', sir. One job at a time."
+        return f"I am still working on '{_job_name}', {user}. One job at a time."
     name = re.sub(r"[^\w\-]", "_", project_name) if project_name else "new project"
     _job_name = name
-    who = _coding_provider().partition("@")[2] or "the coding model"
+    who = "Gemini"
     _new_job(PROJECTS_DIR / name, who, description, player, kind="build")
     return _run_job(lambda: _build_project(description, language, project_name,
                                            timeout, speak=None, player=player),
@@ -1597,54 +1616,53 @@ def dev_agent(
     speak=None,
 ) -> str:
     p            = parameters or {}
-    description  = p.get("description", "").strip()
+    user         = get_user_name()
+    description  = str(p.get("description") or "").strip()
     mode         = str(p.get("mode") or "").strip().lower()
     folder       = str(p.get("folder") or "").strip()
     if mode == "status":
         return _status_report()
     if mode == "improve" or (folder and mode != "build"):
         if not description:
-            return "Tell me what to change in the folder, sir."
+            return f"Tell me what to change in the folder, {user}."
         return _start_improve(folder, description, speak=speak, player=player)
-    language     = p.get("language", "python").strip()
-    project_name = p.get("project_name", "").strip()
-    timeout      = int(p.get("timeout", 30))
+    language     = str(p.get("language") or "python").strip()
+    project_name = str(p.get("project_name") or "").strip()
+    try:
+        timeout = max(5, min(300, int(p.get("timeout", 30) or 30)))
+    except (TypeError, ValueError):
+        timeout = 30
 
     if not description:
-        return "Please describe the project you want me to build, sir."
+        return f"Please describe the project you want me to build, {user}."
 
     return _start_build(description, language, project_name, timeout,
                         speak=speak, player=player)
 
 
-# ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+# ── Tool declaration (auto-discovered by core/action_registry.py) ─────────────
 TOOL = {
     "name": "dev_agent",
     "description": (
-        "The coding agent, running on the user's chosen coding model. "
-        "mode='improve' changes an EXISTING project folder — the uploaded one or "
-        "a path they name: fixes bugs, adds features, refactors. When a folder is "
-        "uploaded, ANY request to add, create or change something is improve. "
-        "Both modes run in the background with progress on screen. "
-        "mode='build' creates a brand-new standalone project, only when no "
-        "folder is meant. mode='status' reports what the coding agent is doing or "
-        "did — use it whenever the user asks about the coding work. "
-        "Before calling with improve or build, FIRST say one short sentence that "
-        "you are handing it to the coding agent, then call it in the same turn."),
+        "The coding agent. "
+        "mode='improve' changes an EXISTING project folder — fixes bugs, adds features, refactors. "
+        "mode='build' creates a brand-new standalone project. "
+        "mode='status' reports what the coding agent is doing or did. "
+        "Improve and build run in the background with progress on screen."),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "description": {
                 "type": "STRING",
-                "description": "build: what the project should do. improve: what to change in the folder, in the user's words"
+                "description": "build: what the project should do. improve: what to change in the folder"
             },
             "mode": {
                 "type": "STRING",
-                "description": "'improve' to change an existing folder, 'build' for a new project, 'status' to ask what the coding agent is doing or did"
+                "description": "'improve' to change an existing folder, 'build' for a new project, 'status' to check progress"
             },
             "folder": {
                 "type": "STRING",
-                "description": "improve only: the folder path. Leave empty to use the folder in the upload box"
+                "description": "improve only: the folder path"
             },
             "language": {
                 "type": "STRING",
@@ -1659,9 +1677,7 @@ TOOL = {
                 "description": "Run timeout in seconds (default: 30)"
             }
         },
-        "required": [
-            "description"
-        ]
+        "required": []
     },
     "handler": dev_agent,
 }

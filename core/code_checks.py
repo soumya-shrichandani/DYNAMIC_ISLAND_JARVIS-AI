@@ -96,19 +96,40 @@ def _ignore_patterns(folder: Path) -> list[str]:
     return out
 
 
+def _gitignore_match(rel: str, pat: str) -> bool:
+    """Matches a POSIX relative path against a .gitignore pattern, handling `**/` cleanly."""
+    from fnmatch import fnmatch
+    rel_parts = rel.split("/")
+    pat_parts = pat.split("/")
+
+    def _match_parts(rp: list[str], pp: list[str]) -> bool:
+        if not pp:
+            return not rp
+        if pp[0] == "**":
+            # '**' matches zero or more directory segments.
+            return _match_parts(rp, pp[1:]) or (bool(rp) and _match_parts(rp[1:], pp))
+        if not rp:
+            return False
+        if fnmatch(rp[0], pp[0]):
+            return _match_parts(rp[1:], pp[1:])
+        return False
+
+    return _match_parts(rel_parts, pat_parts)
+
+
 def _ignored(rel: str, patterns: list[str]) -> bool:
     from fnmatch import fnmatch
     parts = rel.split("/")
     for pat in patterns:
         is_dir = pat.endswith("/")
         pat = pat.strip("/")
+        if not pat:
+            continue
         anchored = "/" in pat
-        pat = pat.replace("**/", "")
         if anchored:
-            # Matches the path itself or any folder it sits in.
+            # Matches the path itself or any parent folder it sits in.
             for i in range(1, len(parts) + 1):
-                prefix = "/".join(parts[:i])
-                if fnmatch(prefix, pat) and (not is_dir or i < len(parts)):
+                if _gitignore_match("/".join(parts[:i]), pat) and (not is_dir or i < len(parts)):
                     return True
         else:
             for i, seg in enumerate(parts):
@@ -239,8 +260,26 @@ def detect_stack(folder: Path) -> dict:
                 deps.append(m.group(1))
     pyproject = folder / "pyproject.toml"
     if pyproject.is_file():
-        deps += re.findall(r'^\s*"([A-Za-z0-9_.\-]+)', pyproject.read_text(
-            encoding="utf-8", errors="replace"), re.M)
+        try:
+            import tomllib
+            pdata = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="replace"))
+            project_sec = pdata.get("project") if isinstance(pdata.get("project"), dict) else {}
+            raw_deps: list[str] = list(project_sec.get("dependencies") or [])
+            for grp in (project_sec.get("optional-dependencies") or {}).values():
+                if isinstance(grp, list):
+                    raw_deps.extend(str(x) for x in grp)
+            poetry_deps = (
+                pdata.get("tool", {}).get("poetry", {}).get("dependencies")
+                if isinstance(pdata.get("tool"), dict) else None
+            )
+            if isinstance(poetry_deps, dict):
+                raw_deps.extend(k for k in poetry_deps.keys() if k.lower() != "python")
+            for spec in raw_deps:
+                m = re.match(r"^\s*([A-Za-z0-9_.\-]+)", str(spec))
+                if m:
+                    deps.append(m.group(1))
+        except Exception:
+            pass
     pkg = folder / "package.json"
     pkg_data: dict = {}
     if pkg.is_file():
@@ -351,12 +390,13 @@ def project_guide(folder: Path, stack: dict | None = None) -> str:
 
 
 def fingerprint(folder: Path) -> str:
-    """Changes when files are added, removed or resized — the cue to re-learn
+    """Changes when files are added, removed, resized, or modified — the cue to re-learn
     a project, without reading every byte of it."""
     h = hashlib.sha1()
     for p in sorted(_walk(folder, 5000)):
         try:
-            h.update(f"{p.relative_to(folder).as_posix()}:{p.stat().st_size}\n".encode())
+            st = p.stat()
+            h.update(f"{p.relative_to(folder).as_posix()}:{st.st_size}:{st.st_mtime_ns}\n".encode())
         except OSError:
             pass
     return h.hexdigest()
@@ -398,17 +438,23 @@ def syntax_problems(folder: Path, written: dict[str, str]) -> dict[str, str]:
     return out
 
 
-_SAFE_TOP = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef,
-             ast.ClassDef, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Pass)
+_SAFE_TOP = (ast.Import, ast.ImportFrom, ast.Pass)
+_UNSAFE_EXPR_NODES = (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)
+
+
+def _expr_is_harmless(expr: ast.AST | None) -> bool:
+    if expr is None:
+        return True
+    return not any(isinstance(sub, _UNSAFE_EXPR_NODES) for sub in ast.walk(expr))
 
 
 def _import_is_harmless(text: str) -> bool:
-    """True when importing the module only defines things.
+    """True when importing the module only defines things without executing calls.
 
-    Importing runs every top-level statement. A script with no `if __name__`
-    guard would start its bot, send its email or open its window just by being
-    imported — so a module is imported only when its top level is definitions,
-    assignments, guarded blocks and a docstring."""
+    Importing runs every top-level statement, decorator, default argument
+    expression, assignment RHS, and class body. Reject any `ast.Call` (or
+    await/yield/named-expr) in those positions so importing cannot trigger side
+    effects."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -420,10 +466,36 @@ def _import_is_harmless(text: str) -> bool:
                 continue
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
                 continue                                     # docstring
+            if isinstance(n, ast.Assign):
+                if not _expr_is_harmless(n.value) or not all(_expr_is_harmless(t) for t in n.targets):
+                    return False
+                continue
+            if isinstance(n, ast.AnnAssign):
+                if not _expr_is_harmless(n.value) or not _expr_is_harmless(n.annotation):
+                    return False
+                continue
+            if isinstance(n, ast.AugAssign):
+                if not _expr_is_harmless(n.value) or not _expr_is_harmless(n.target):
+                    return False
+                continue
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                exprs: list[ast.AST | None] = list(n.decorator_list)
+                exprs.extend(n.args.defaults)
+                exprs.extend(n.args.kw_defaults)
+                if not all(_expr_is_harmless(e) for e in exprs):
+                    return False
+                continue
+            if isinstance(n, ast.ClassDef):
+                exprs = list(n.decorator_list) + list(n.bases) + [kw.value for kw in n.keywords]
+                if not all(_expr_is_harmless(e) for e in exprs):
+                    return False
+                if not ok(n.body):
+                    return False
+                continue
             if isinstance(n, ast.If):
                 if "__name__" in ast.unparse(n.test):
                     continue                                 # the main guard
-                if ok(n.body) and ok(n.orelse):
+                if _expr_is_harmless(n.test) and ok(n.body) and ok(n.orelse):
                     continue
                 return False
             if isinstance(n, ast.Try):
@@ -469,6 +541,10 @@ def runtime_problems(folder: Path, written: dict[str, str], originals: dict[str,
         log("Not importing " + ", ".join(skipped[:5]) + " — it runs code when "
             "loaded, so it was checked by reading only.")
     if not imports and not plugin_runs:
+        return {}
+    if not _HARNESS.is_file():
+        if log:
+            log("Smoke harness (_smoke_harness.py) is absent; skipping subprocess import check.")
         return {}
 
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8",
@@ -591,51 +667,36 @@ def test_regressions(before: dict | None, after: dict | None) -> str:
 #  Profiles
 # ─────────────────────────────────────────────────────────────────────────────
 class _JarvisProfile:
-    """This assistant, improved by itself. Its rules cannot be read from the
-    files alone: tools run on worker threads, Qt widgets may only be made on
-    the main thread, and the screen is reached through thread-safe `player`
-    methods. Learned the hard way — see AGENTS.md."""
+    """JARVIS Dynamic Island Edition profile."""
 
     name = "jarvis"
     _WIDGETS = ("PyQt6.QtWidgets", "PyQt6.QtGui")
     _TOOL_DIRS = ("plugins/", "actions/")
-    # run() is only called when nothing in the plugin can act on the world:
-    # smoke-testing "send a message" with made-up arguments would send it.
+    # run() is only called when nothing in the module can act on the world.
     _SIDE_EFFECTS = re.compile(
-        r"subprocess|os\.system|os\.remove|os\.unlink|os\.rmdir|shutil\.(rmtree|move)|"
-        r"\.unlink\(|send_message|smtplib|requests\.(post|put|delete)|"
-        r"httpx\.(post|put|delete)|webbrowser|pyautogui|keyboard\.|mouse\.|win32api|"
-        r"ctypes\.windll|\.write_text\(|open\([^)]*['\"][wa]")
+        r"subprocess|os\.(?:system|popen|exec|startfile|remove|unlink|rmdir|rename|replace|makedirs|mkdir)|"
+        r"shutil\.(?:rmtree|move|copy|copy2|copytree)|"
+        r"\.(?:unlink|write_text|write_bytes|mkdir|rename|replace)\(|"
+        r"send_message|send2trash|smtplib|sqlite3|winreg|importlib|\b(?:eval|exec)\(|"
+        r"urllib\.request|aiohttp|socket\.|"
+        r"requests\.(?:get|post|put|patch|delete|request|Session)|httpx\.|"
+        r"webbrowser|pyautogui|keyboard\.|mouse\.|win32api|"
+        r"ctypes\.(?:windll|WinDLL)|psutil\..*(?:kill|terminate)|open\([^)]*['\"][wa]")
 
     def detect(self, folder: Path) -> bool:
-        return (folder / "core" / "plugin_loader.py").is_file() and (folder / "ui.py").is_file()
+        return (
+            (folder / "core" / "action_registry.py").is_file()
+            and (folder / "core" / "engine.py").is_file()
+        )
 
     def guide(self, folder: Path) -> str:
-        api = self._player_api(folder / "ui.py")
-        return ("## Thread-safe `player` methods (generated from ui.py)\n\n```\n"
-                + api + "\n```") if api else ""
-
-    @staticmethod
-    def _player_api(ui_file: Path) -> str:
-        try:
-            tree = ast.parse(ui_file.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError):
-            return ""
-        lines = []
-        for node in tree.body:
-            if not (isinstance(node, ast.ClassDef) and node.name == "JarvisUI"):
-                continue
-            for f in node.body:
-                if not isinstance(f, ast.FunctionDef) or f.name.startswith("_"):
-                    continue
-                doc = ast.get_docstring(f) or ""
-                if not doc.lower().startswith("thread-safe") and f.name != "write_log":
-                    continue
-                args = ast.unparse(f.args).replace("self, ", "").replace("self", "")
-                lines.append(f"player.{f.name}({args})")
-                for d in (doc or "Thread-safe: append a line to the activity log.").splitlines():
-                    lines.append(f"    {d}")
-        return "\n".join(lines)
+        return (
+            "## JARVIS Dynamic Island Edition rules\n\n"
+            "- Actions and plugins live under `actions/` and `plugins/` and are loaded by "
+            "`core/action_registry.py` via `TOOL_DEFINITION` or `TOOL` dicts.\n"
+            "- Tools execute on worker threads; never create PyQt6 widgets or a second "
+            "`QApplication` inside `actions/` or `plugins/`."
+        )
 
     def static(self, folder: Path, written: dict[str, str]) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -657,23 +718,13 @@ class _JarvisProfile:
                         ",".join(a.name for a in node.names)
                     if any(w in mod for w in self._WIDGETS):
                         add(rel, "It imports PyQt6 widgets, but files in plugins/ and "
-                                 "actions/ run on worker threads, where creating a widget "
-                                 "fails with 'Cannot set parent, new parent is in a "
-                                 "different thread' and nothing appears. Remove every "
-                                 "PyQt6 import and show things through the thread-safe "
-                                 "player methods instead (for a quiz: player.show_quiz). "
-                                 "See AGENTS.md.")
+                                 "actions/ run on worker threads where creating widgets "
+                                 "is unsafe. Emit alerts/messages through core.engine.GLOBAL_ENGINE instead.")
                         break
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                        and node.func.id == "QApplication" and rel != "ui.py"):
+                        and node.func.id == "QApplication" and rel != "main.py"):
                     add(rel, "It creates a QApplication; the app already has exactly one "
-                             "(in ui.py) and a second breaks the window. Remove it.")
-            if rel.startswith("plugins/") and not Path(rel).name.startswith("_"):
-                if not re.search(r"^PLUGIN\s*=", text, re.M) or \
-                        not re.search(r"^def run\(", text, re.M):
-                    add(rel, "A plugin needs a module-level PLUGIN dict and a module-level "
-                             "def run(parameters, player=None, session_memory=None) -> str. "
-                             "See plugins/_template.py.")
+                             "(in main.py) and a second breaks the window. Remove it.")
         return out
 
     def runnable(self, written: dict[str, str], log=None) -> list[str]:
