@@ -9,9 +9,33 @@ Standalone morphing Dynamic Island AI desktop co-pilot.
 
 from __future__ import annotations
 
+import atexit
+import faulthandler
+from pathlib import Path
 import signal
 import sys
 import threading
+
+# When launched silently via pythonw.exe (no console), route output and native fault dumps
+# to a small rotating runtime log so hangs or crashes are never invisible.
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _log_dir = Path(__file__).resolve().parent / "config" / "temp"
+        _log_dir.mkdir(parents=True, exist_ok=True)
+        _log_path = _log_dir / "jarvis_runtime.log"
+        _mode = "w" if (_log_path.exists() and _log_path.stat().st_size > 1_048_576) else "a"
+        _rt_log = open(_log_path, _mode, encoding="utf-8", errors="replace", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _rt_log
+        if sys.stderr is None:
+            sys.stderr = _rt_log
+        try:
+            faulthandler.enable(file=_rt_log)
+        except Exception:
+            pass
+        atexit.register(_rt_log.close)
+    except Exception:
+        pass
 
 # Force UTF-8 console streams for Unicode and emojis.
 for _stream_name in ("stdout", "stderr"):

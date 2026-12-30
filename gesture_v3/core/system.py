@@ -101,6 +101,67 @@ class SystemController:
                 print(f"[GestureSystem] mouseUp warning: {exc}")
             self.drag_active = False
 
+    def _drain_ipc_commands(self, ipc, overlay, smoother, pen_smoother, cursor) -> None:
+        if ipc is None:
+            return
+        while True:
+            try:
+                req = ipc.commands.get_nowait()
+            except Exception:
+                break
+            cmd = str(req.get("cmd") or "").strip().lower()
+            if cmd == "set_mode":
+                mode = str(req.get("mode") or "").strip().lower()
+                if mode in ("drawing", "canvas", "draw"):
+                    self.sleep_mode = False
+                    self.draw_mode = True
+                    self._release_drag()
+                    self._reset_tracking_state(smoother, pen_smoother, overlay)
+                    cursor.reset()
+                    overlay.show()
+                    overlay.show_pill("CANVAS OVERLAY: ON", color="#00FFFF", duration=1.8)
+                elif mode == "mouse":
+                    self.sleep_mode = False
+                    self.draw_mode = False
+                    self._release_drag()
+                    self._reset_tracking_state(smoother, pen_smoother, overlay)
+                    cursor.reset()
+                    overlay.hide()
+                elif mode == "sleep":
+                    self.sleep_mode = True
+                    self._release_drag()
+                    self._reset_tracking_state(smoother, pen_smoother, overlay)
+                    cursor.reset()
+                    overlay.hide()
+                ipc.update_state(draw_mode=self.draw_mode, sleep_mode=self.sleep_mode)
+            elif cmd == "set_color":
+                hex_col = str(req.get("color") or config.COLOR_DRAW_LINE).strip()
+                label = req.get("label")
+                if hex_col.startswith("#") and len(hex_col) == 7:
+                    overlay.set_active_color(hex_col.upper(), label)
+            elif cmd == "clear_canvas":
+                if self.draw_mode or overlay.is_visible:
+                    overlay.show()
+                    overlay.clear_canvas()
+            elif cmd == "save_canvas":
+                overlay.save_artwork()
+            elif cmd == "draw_strokes":
+                strokes = req.get("strokes") or []
+                animate = bool(req.get("animate", True))
+                label = str(req.get("label") or "")
+                self.sleep_mode = False
+                self.draw_mode = True
+                self._release_drag()
+                self._reset_tracking_state(smoother, pen_smoother, overlay)
+                cursor.reset()
+                overlay.show()
+                ipc.update_state(draw_mode=self.draw_mode, sleep_mode=self.sleep_mode)
+                if strokes:
+                    overlay.draw_normalized_strokes(strokes, animate=animate, label=label)
+            elif cmd == "quit":
+                self.running = False
+                break
+
     def _reset_tracking_state(self, smoother, pen_smoother, overlay) -> None:
         self.prev_hand_x = None
         self.prev_hand_y = None
@@ -127,6 +188,7 @@ class SystemController:
         from gesture_v3.ui.hud import CinematicHUD
 
         overlay = None
+        ipc = None
         consecutive_read_failures = 0
         max_read_failures = 30
 
@@ -134,6 +196,11 @@ class SystemController:
             if self.cap is None or not self.cap.isOpened():
                 print("[GestureSystem] Camera is not open; exiting cleanly.")
                 return
+
+            from gesture_v3.ipc import GestureIPCServer
+            ipc = GestureIPCServer()
+            ipc.update_state(draw_mode=self.draw_mode, sleep_mode=self.sleep_mode)
+            ipc.start()
 
             now_init = time.monotonic()
             smoother = OneEuroFilter(
@@ -162,6 +229,10 @@ class SystemController:
                 if dt > 0.0:
                     self.fps = 0.90 * self.fps + 0.10 * (1.0 / dt)
                 fps = self.fps
+
+                self._drain_ipc_commands(ipc, overlay, smoother, pen_smoother, cursor)
+                if not self.running:
+                    break
 
                 success, img = self.cap.read()
                 if not success or img is None:
@@ -247,6 +318,8 @@ class SystemController:
                             sleep_toggle_progress = 0.0
                             self._release_drag()
                             self._reset_tracking_state(smoother, pen_smoother, overlay)
+                            if ipc is not None:
+                                ipc.update_state(draw_mode=self.draw_mode, sleep_mode=self.sleep_mode)
                             if self.sleep_mode:
                                 overlay.show_pill("SYSTEM SLEEP: ACTIVE", color="#FFD700", duration=2.5)
                             else:
@@ -305,6 +378,8 @@ class SystemController:
                                     overlay.show_pill("CANVAS OVERLAY: ON", color="#00FFFF", duration=1.5)
                                 else:
                                     overlay.hide()
+                                if ipc is not None:
+                                    ipc.update_state(draw_mode=self.draw_mode, sleep_mode=self.sleep_mode)
                         else:
                             self.draw_toggle_start = None
                             self.draw_toggle_latched = False
@@ -500,6 +575,11 @@ class SystemController:
                     elif key in (ord("s"), ord("S")):
                         overlay.save_artwork()
         finally:
+            if ipc is not None:
+                try:
+                    ipc.stop()
+                except Exception as exc:
+                    print(f"[GestureSystem] IPC stop warning: {exc}")
             self._release_drag()
             if overlay is not None:
                 overlay.destroy()

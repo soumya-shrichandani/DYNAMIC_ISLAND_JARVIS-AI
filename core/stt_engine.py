@@ -32,10 +32,87 @@ except Exception:
     _HAVE_REQUESTS = False
 
 try:
+    import sounddevice as sd
+    _HAVE_SD = True
+except Exception:
+    sd = None
+    _HAVE_SD = False
+
+try:
     import speech_recognition as sr
     HAVE_SR = True
 except ImportError:
     HAVE_SR = False
+
+
+class _SDStreamAdapter:
+    """Adapts a blocking sounddevice.RawInputStream to SpeechRecognition's stream.read() API."""
+
+    def __init__(self, raw_stream):
+        self._raw_stream = raw_stream
+
+    def read(self, size: int) -> bytes:
+        data, _overflow = self._raw_stream.read(int(size))
+        return bytes(data)
+
+    def close(self) -> None:
+        try:
+            self._raw_stream.stop()
+        except Exception:
+            pass
+        try:
+            self._raw_stream.close()
+        except Exception:
+            pass
+
+
+if HAVE_SR:
+    class _SoundDeviceMicSource(sr.AudioSource):
+        """
+        Single-PortAudio microphone source backed by sounddevice 0.5+.
+        Avoids loading legacy PyAudio alongside sounddevice in the same process,
+        preventing Windows 0xc0000374 dual-PortAudio heap corruption crashes.
+        """
+
+        def __init__(
+            self,
+            device_index: Optional[int] = None,
+            sample_rate: Optional[int] = 16000,
+            chunk_size: int = 1024,
+        ):
+            self.device_index = device_index
+            if sample_rate is not None:
+                self.SAMPLE_RATE = int(sample_rate)
+            else:
+                try:
+                    info = sd.query_devices(device_index, kind="input")
+                    self.SAMPLE_RATE = max(8000, int(round(float(info.get("default_samplerate") or 44100))))
+                except Exception:
+                    self.SAMPLE_RATE = 44100
+            self.SAMPLE_WIDTH = 2
+            self.CHUNK = int(chunk_size)
+            self.stream: Optional[_SDStreamAdapter] = None
+
+        def __enter__(self):
+            raw = sd.RawInputStream(
+                samplerate=self.SAMPLE_RATE,
+                blocksize=self.CHUNK,
+                channels=1,
+                dtype="int16",
+                device=self.device_index,
+            )
+            raw.start()
+            self.stream = _SDStreamAdapter(raw)
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+            finally:
+                self.stream = None
+else:
+    _SoundDeviceMicSource = None
 
 _TARGET_SAMPLE_RATE = 16000
 _CHUNK_SIZE = 1024
@@ -179,6 +256,7 @@ class STTEngine:
         self._is_listening = False
         self._is_paused = False
         self._is_muted = False
+        self._dictation_mode = False
         self._pause_until = 0.0
         self._transcribe_inflight = threading.Semaphore(3)
         self._gemini_inflight = threading.Semaphore(1)
@@ -259,6 +337,20 @@ class STTEngine:
         with self._state_lock:
             self._is_muted = bool(muted)
 
+    def set_dictation_mode(self, enabled: bool) -> None:
+        """Tunes silence/chunk cutoffs for real-time live voice typing vs normal commands."""
+        on = bool(enabled)
+        with self._state_lock:
+            self._dictation_mode = on
+        if on:
+            self._recognizer.pause_threshold = 0.35
+            self._recognizer.non_speaking_duration = 0.25
+            self._recognizer.phrase_threshold = 0.14
+        else:
+            self._recognizer.pause_threshold = 0.75
+            self._recognizer.non_speaking_duration = 0.42
+            self._recognizer.phrase_threshold = 0.18
+
     def start(self) -> bool:
         if not HAVE_SR:
             return False
@@ -332,33 +424,42 @@ class STTEngine:
     # >> WATERMARK: Made by - Soumya shrichandani | JARVIS Autonomous System <<
     # =========================================================================================
 
+    @staticmethod
+    def _list_input_devices() -> List[Tuple[int, str]]:
+        """Lists microphone input devices via sounddevice first (never imports legacy PyAudio unnecessarily)."""
+        if _HAVE_SD:
+            try:
+                out: List[Tuple[int, str]] = []
+                for idx, dev in enumerate(sd.query_devices()):
+                    if int(dev.get("max_input_channels") or 0) > 0:
+                        out.append((idx, str(dev.get("name") or f"Input #{idx}")))
+                return out
+            except Exception:
+                pass
+        try:
+            return list(enumerate(sr.Microphone.list_microphone_names()))
+        except Exception:
+            return []
+
     def _resolve_configured_mic_index(self) -> Optional[int]:
         """Matches voice.audio_input_device from config.json against available microphones."""
         target = (self._preferred_mic_name or "").strip().lower()
         if not target:
             return None
-        try:
-            names = sr.Microphone.list_microphone_names()
-            for idx, name in enumerate(names):
-                low = name.lower()
-                if target in low and "speaker" not in low and "output" not in low:
-                    return idx
-        except Exception:
-            pass
+        for idx, name in self._list_input_devices():
+            low = name.lower()
+            if target in low and "speaker" not in low and "output" not in low:
+                return idx
         return None
 
     def _pick_fallback_mic_index(self) -> Optional[int]:
         """Finds a working built-in mic array if the default Bluetooth headset mic fails."""
-        try:
-            names = sr.Microphone.list_microphone_names()
-            for idx, name in enumerate(names):
-                low = name.lower()
-                if any(bad in low for bad in _BAD_MIC_WORDS):
-                    continue
-                if "microphone array" in low or "realtek" in low or "internal mic" in low:
-                    return idx
-        except Exception:
-            pass
+        for idx, name in self._list_input_devices():
+            low = name.lower()
+            if any(bad in low for bad in _BAD_MIC_WORDS):
+                continue
+            if "microphone array" in low or "realtek" in low or "internal mic" in low:
+                return idx
         return None
 
     def _is_gated(self) -> bool:
@@ -449,7 +550,7 @@ class STTEngine:
                 if self._gemini_client is None or self._gemini_client_key != api_key:
                     self._gemini_client = genai.Client(
                         api_key=api_key,
-                        http_options=types.HttpOptions(timeout=5000),
+                        http_options=types.HttpOptions(timeout=12000),
                     )
                     self._gemini_client_key = api_key
                 client = self._gemini_client
@@ -566,14 +667,16 @@ class STTEngine:
                 mic_kwargs: Dict[str, object] = {"device_index": mic_index, "chunk_size": _CHUNK_SIZE}
                 if target_rate is not None:
                     mic_kwargs["sample_rate"] = target_rate
-                with sr.Microphone(**mic_kwargs) as source:
+                mic_ctx = _SoundDeviceMicSource(**mic_kwargs) if _HAVE_SD else sr.Microphone(**mic_kwargs)
+                with mic_ctx as source:
                     self._calibrate_mic(source, stop_ev)
                     consecutive_failures = 0
                     inner_errors = 0
+                    backend_lbl = "sd" if _HAVE_SD else "pyaudio"
                     label = f"idx={mic_index}" if mic_index is not None else "default"
                     sr_label = f"{source.SAMPLE_RATE}Hz"
                     print(
-                        f"[STTEngine] Mic active ({label}, {sr_label}, "
+                        f"[STTEngine] Mic active ({backend_lbl}, {label}, {sr_label}, "
                         f"energy={self._recognizer.energy_threshold:.0f}, lang={self._language}, mode={self._stt_mode})"
                     )
 
@@ -583,12 +686,14 @@ class STTEngine:
                             stop_ev.wait(0.05)
                             continue
 
-                        # Guard against dynamic threshold spiking way too high after a loud slam/cough.
-                        if self._recognizer.energy_threshold > 2500:
+                        # Guard against dynamic threshold spiking too high after a loud slam/cough.
+                        if self._recognizer.energy_threshold > 1800:
                             self._calibrate_mic(source, stop_ev)
 
                         try:
-                            audio = self._recognizer.listen(source, timeout=2.0, phrase_time_limit=10.0)
+                            with self._state_lock:
+                                p_limit = 3.2 if self._dictation_mode else 10.0
+                            audio = self._recognizer.listen(source, timeout=2.0, phrase_time_limit=p_limit)
                             inner_errors = 0
                             backoff_step = 0
                             if self._is_gated() or stop_ev.is_set():

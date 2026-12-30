@@ -17,8 +17,11 @@ from typing import Callable, Dict, List
 from config import get_first_name
 from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
+from core.auto_driver import cancel_active_task
+from core.dictation import GLOBAL_DICTATION
+from core.kill_switch import GLOBAL_KILL_SWITCH
 from core.llm_matrix import GLOBAL_LLM
-from core.local_commander import try_handle_local_command
+from core.local_commander import has_llm_key, try_handle_local_command
 from core.stt_engine import GLOBAL_STT
 from core.voice_engine import GLOBAL_VOICE
 from core.wake_word import GLOBAL_WAKE
@@ -38,6 +41,8 @@ class JarvisEngine:
         self._tool_callbacks: List[Callable[[str, Dict, ToolExecutionResult], None]] = []
         self._alert_callbacks: List[Callable[[str, str, str, str], None]] = []
         self._snip_callbacks: List[Callable[[str], None]] = []
+        self._guide_callbacks: List[Callable[[int, int, int, int, str, str, float], None]] = []
+        self._guide_clear_callbacks: List[Callable[[], None]] = []
         self._last_activity_mono: float = time.monotonic()
         self._cmd_queue: queue.Queue = queue.Queue()
         self._dispatch_thread: threading.Thread | None = None
@@ -72,6 +77,48 @@ class JarvisEngine:
         """Receives a question string when the user asks for an interactive screen snip."""
         with self._lock:
             self._snip_callbacks.append(cb)
+
+    def add_guide_callback(self, cb: Callable[[int, int, int, int, str, str, float], None]) -> None:
+        """Receives (left, top, width, height, label, step_text, duration_s) for Visual Guide Overlay."""
+        with self._lock:
+            self._guide_callbacks.append(cb)
+
+    def add_guide_clear_callback(self, cb: Callable[[], None]) -> None:
+        """Receives clear signal to hide any active Visual Guide highlight."""
+        with self._lock:
+            self._guide_clear_callbacks.append(cb)
+
+    def request_guide(
+        self,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+        label: str = "",
+        step_text: str = "",
+        duration_s: float = 6.5,
+    ) -> bool:
+        """Draws a non-blocking click-through glowing box + arrow on screen without clicking."""
+        with self._lock:
+            cbs = list(self._guide_callbacks)
+        if not cbs:
+            return False
+        for cb in cbs:
+            try:
+                cb(int(left), int(top), int(width), int(height), str(label), str(step_text), float(duration_s))
+            except Exception as exc:
+                print(f"[Engine] Guide callback error: {exc}")
+        return True
+
+    def clear_guide(self) -> None:
+        """Hides any visible Visual Guide overlay."""
+        with self._lock:
+            cbs = list(self._guide_clear_callbacks)
+        for cb in cbs:
+            try:
+                cb()
+            except Exception as exc:
+                print(f"[Engine] Guide clear callback error: {exc}")
 
     def _emit_message(self, role: str, text: str) -> None:
         with self._lock:
@@ -171,11 +218,22 @@ class JarvisEngine:
         tool_count = GLOBAL_REGISTRY.discover_all()
         self.log(f"Autonomous Tool Registry: {tool_count} actions successfully loaded.", "SUCCESS")
 
-        # 2. Hook speech recognition, wake word, and voice speaking state once
+        # 2. Hook speech recognition, wake word, voice speaking, dictation, and global Esc×2 kill switch
         if register_hooks:
             GLOBAL_STT.add_transcript_callback(self._on_user_speech)
             GLOBAL_WAKE.add_state_callback(self._on_wake_state)
             GLOBAL_VOICE.add_speaking_callback(self._on_voice_speaking_state)
+            GLOBAL_DICTATION.add_state_callback(self._on_dictation_state)
+            GLOBAL_KILL_SWITCH.register("dictation", lambda r: GLOBAL_DICTATION.stop(r))
+            GLOBAL_KILL_SWITCH.register("auto_driver", lambda r: cancel_active_task(r))
+            GLOBAL_KILL_SWITCH.register("guide", lambda _r: self.clear_guide())
+            GLOBAL_KILL_SWITCH.register("voice", lambda _r: GLOBAL_VOICE.stop())
+            GLOBAL_KILL_SWITCH.register(
+                "status_toast",
+                lambda _r: self.emit_alert("system", "Stopped (Esc×2)", "Active task, dictation, and guide cancelled.", "warning"),
+            )
+
+        GLOBAL_KILL_SWITCH.start()
 
         # 3. Start single serialized command dispatch worker
         worker = threading.Thread(target=self._dispatch_loop, daemon=True, name="JarvisDispatch")
@@ -215,6 +273,10 @@ class JarvisEngine:
             except Exception as exc:
                 print(f"[Engine] Routines shutdown notice: {exc}")
 
+        GLOBAL_DICTATION.stop("shutdown")
+        cancel_active_task("shutdown")
+        self.clear_guide()
+        GLOBAL_KILL_SWITCH.stop()
         GLOBAL_STT.stop()
         GLOBAL_AUDIO_MANAGER.stop_stream()
         GLOBAL_VOICE.stop()
@@ -241,8 +303,30 @@ class JarvisEngine:
         else:
             self.set_status("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY (SAY 'HEY JARVIS')")
 
+    def _on_dictation_state(self, active: bool) -> None:
+        with self._lock:
+            running = self._is_running
+        if not running:
+            return
+        if active:
+            self.set_status("DICTATION")
+        else:
+            self._restore_idle_status()
+
     def _on_user_speech(self, text: str) -> None:
         """Handles spoken input from microphone."""
+        if GLOBAL_DICTATION.active:
+            with self._lock:
+                self._last_activity_mono = time.monotonic()
+            msg = GLOBAL_DICTATION.handle_utterance(text)
+            if msg:
+                self.log(msg, "DICTATION")
+                if msg.startswith("Dictation stopped"):
+                    self.emit_alert("system", "Live Dictation Ended", msg, "info")
+                elif msg.startswith("Paused typing:"):
+                    self.emit_alert("system", "Dictation Paused", msg, "warning")
+            return
+
         self.log(f"Acoustic input detected: '{text}'", "AUDIO")
         with self._lock:
             self._last_activity_mono = time.monotonic()
@@ -311,8 +395,43 @@ class JarvisEngine:
             finally:
                 self._cmd_queue.task_done()
 
-    def _dispatch_worker(self, user_text: str, source: str, tool_notify: Callable) -> None:
-        # ── STEP 1: LOCAL COMMAND DISPATCH ──────────────────────────────────────
+    def _try_instant_safety_command(self, user_text: str, tool_notify: Callable) -> bool:
+        """
+        Handles ONLY zero-ambiguity instant safety/state commands before calling the AI Brain.
+        Everything else goes straight to the AI Brain when online (falling back to hardcoded
+        local commands automatically when offline or unreachable).
+        """
+        low = (user_text or "").strip().lower().rstrip(".!").strip()
+        if low in ("stop task", "cancel task", "abort task", "abort", "stop everything"):
+            cancelled_task = cancel_active_task("voice_stop")
+            typed_chars = GLOBAL_DICTATION.stop("voice_stop")
+            self.clear_guide()
+            msg = (
+                f"Stopped everything active, {get_first_name()}."
+                if (cancelled_task or typed_chars)
+                else f"Nothing active to cancel right now, {get_first_name()}."
+            )
+            self._emit_message("assistant", msg)
+            self.speak(msg)
+            self._restore_idle_status()
+            return True
+        if low in ("clear guide", "hide guide", "remove highlight", "hide highlight", "guide hatao"):
+            self.clear_guide()
+            msg = f"Cleared the visual guide, {get_first_name()}."
+            self._emit_message("assistant", msg)
+            self.speak(msg)
+            self._restore_idle_status()
+            return True
+        if low in ("stop dictation", "dictation off", "exit dictation", "dictation band karo", "stop typing"):
+            total = GLOBAL_DICTATION.stop("voice_stop")
+            msg = f"Live dictation stopped — typed {total} characters."
+            self._emit_message("assistant", msg)
+            self.speak(msg)
+            self._restore_idle_status()
+            return True
+        return False
+
+    def _run_offline_local_fallback(self, user_text: str, tool_notify: Callable) -> bool:
         local_acted = False
 
         def tracked_notify(tool_name: str, args: Dict, result: ToolExecutionResult):
@@ -328,36 +447,65 @@ class JarvisEngine:
                 self._emit_message("assistant", reply)
                 self.speak(reply)
                 self._restore_idle_status()
-                return
+                return True
         except Exception as exc:
-            self.log(f"Local dispatch error: {exc}", "ERROR")
+            self.log(f"Offline local fallback error: {exc}", "ERROR")
             if local_acted:
-                msg = f"Ah {get_first_name()}, I started that action but hit a snag finishing it."
+                msg = f"Ah {get_first_name()}, I started that offline task but hit a snag finishing it."
                 self._emit_message("assistant", msg)
                 self.speak(msg)
                 self._restore_idle_status()
+                return True
+        return False
+
+    def _dispatch_worker(self, user_text: str, source: str, tool_notify: Callable) -> None:
+        # ── STEP 0: INSTANT SAFETY CONTROLS ONLY (abort / clear guide / stop dictation) ──
+        if self._try_instant_safety_command(user_text, tool_notify):
+            return
+
+        # ── STEP 1: AI BRAIN FIRST WHEN ONLINE (handles single & multi-step tasks) ──
+        if has_llm_key():
+            with self._lock:
+                running = self._is_running
+            if running:
+                self.set_status("THINKING")
+            ok, reply = self._execute_cognitive_worker(user_text, source, tool_notify)
+            if ok:
                 return
+            # Model/network unreachable (offline) and ZERO tools executed -> fall back to hardcoded local tasks.
+            self.log("AI brain unreachable — trying offline basic command fallback.", "WARN")
+            if self._run_offline_local_fallback(user_text, tool_notify):
+                return
+            if reply:
+                self._emit_message("assistant", reply)
+                self.speak(reply)
+            self._restore_idle_status()
+            return
 
-        # ── STEP 2: COGNITIVE LLM MATRIX ────────────────────────────────────────
-        with self._lock:
-            running = self._is_running
-        if running:
-            self.set_status("THINKING")
-        self._execute_cognitive_worker(user_text, source, tool_notify)
+        # ── STEP 2: OFFLINE MODE (no API key configured) -> hardcoded basic tasks ──
+        if self._run_offline_local_fallback(user_text, tool_notify):
+            return
+        msg = f"I'm offline without an AI key configured, {get_first_name()}, so I can only run basic local commands right now."
+        self._emit_message("assistant", msg)
+        self.speak(msg)
+        self._restore_idle_status()
 
-    def _execute_cognitive_worker(self, user_text: str, source: str, tool_notify: Callable) -> None:
+    def _execute_cognitive_worker(self, user_text: str, source: str, tool_notify: Callable) -> tuple[bool, str]:
         try:
-            reply = GLOBAL_LLM.generate_response(
+            reply, ok = GLOBAL_LLM.generate_response_with_status(
                 user_message=user_text,
                 stream_callback=None,
-                tool_callback=tool_notify
+                tool_callback=tool_notify,
             )
-            self._emit_message("assistant", reply)
-            self.speak(reply)
+            if ok:
+                self._emit_message("assistant", reply)
+                self.speak(reply)
+                return (True, reply)
+            return (False, reply)
         except Exception as exc:
             err = f"Cognitive processing error: {exc}"
             self.log(err, "ERROR")
-            self.speak(f"Ah {get_first_name()}, hit a quick snag with that one.")
+            return (False, f"Ah {get_first_name()}, hit a quick snag reaching the AI brain.")
         finally:
             self._restore_idle_status()
 

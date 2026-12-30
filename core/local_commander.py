@@ -63,6 +63,11 @@ def _has_llm_key() -> bool:
     return val
 
 
+def has_llm_key() -> bool:
+    """Public helper used by JarvisEngine to prefer AI Brain online and fallback offline."""
+    return _has_llm_key()
+
+
 def _is_negated(text: str) -> bool:
     return bool(_NEGATION_RE.search(text))
 
@@ -362,6 +367,61 @@ def try_handle_local_command(
         return (res.message, "screen_vision", res)
 
     if not negated and not question:
+        # ── 6b-i. ABORT ACTIVE TASK / DICTATION / GUIDE ─────────────────────────
+        if clean in ("stop task", "cancel task", "abort task", "abort", "stop everything"):
+            from core.auto_driver import cancel_active_task
+            from core.dictation import GLOBAL_DICTATION
+            from core.engine import GLOBAL_ENGINE
+            cancelled_task = cancel_active_task("voice_stop")
+            typed_chars = GLOBAL_DICTATION.stop("voice_stop")
+            GLOBAL_ENGINE.clear_guide()
+            if cancelled_task or typed_chars:
+                msg = f"Stopped everything active, {user_name}."
+            else:
+                msg = f"Nothing active to cancel right now, {user_name}."
+            res = ToolExecutionResult(status="done", message=msg)
+            return (msg, "kill_switch", res)
+
+        # ── 6b-ii. LIVE VOICE DICTATION START ───────────────────────────────────
+        if clean in (
+            "start dictation", "dictation mode", "dictation mode on", "enable dictation",
+            "start typing", "live typing", "live typing on", "voice typing",
+            "jo bolu likh de", "likhna shuru kar", "likhna shuru karo", "typing shuru kar",
+        ):
+            from core.dictation import GLOBAL_DICTATION
+            started = GLOBAL_DICTATION.start()
+            msg = (
+                f"Live typing is on, {user_name}. Focus any text box and speak — say 'stop dictation' or tap Escape twice to finish."
+                if started
+                else f"Live dictation is already running, {user_name}."
+            )
+            res = ToolExecutionResult(status="done", message=msg, data={"active": True})
+            if tool_cb:
+                tool_cb("dictation", {"action": "start"}, res)
+            return (msg, "dictation", res)
+
+        # ── 6b-iii. VISUAL GUIDE OVERLAY (NO CLICK) ─────────────────────────────
+        if clean in ("clear guide", "hide guide", "remove highlight", "hide highlight", "guide hatao"):
+            from core.engine import GLOBAL_ENGINE
+            GLOBAL_ENGINE.clear_guide()
+            msg = f"Cleared the visual guide, {user_name}."
+            res = ToolExecutionResult(status="done", message=msg)
+            return (msg, "screen_interact", res)
+
+        guide_match = (
+            re.match(r"^(?:show\s+me\s+where\s+(?:to\s+click\s+(?:for|on)?|is)|guide\s+me\s+to|highlight(?:\s+the)?)\s+(.+)$", clean)
+            or re.match(r"^show\s+me\s+where\s+(?:the\s+)?(.+?)\s+is$", clean)
+            or re.match(r"^(?:kaha\s+click\s+karu|dikha\s+kaha\s+hai)\s+(.+)$", clean)
+            or re.match(r"^dikha\s+(.+?)\s+kaha\s+hai$", clean)
+        )
+        if guide_match:
+            g_target = guide_match.group(1).strip()
+            if g_target and len(g_target) >= 2:
+                res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": "guide", "target": g_target})
+                if tool_cb:
+                    tool_cb("screen_interact", {"action": "guide", "target": g_target}, res)
+                return (res.message, "screen_interact", res)
+
         if clean in ("scroll down", "scroll up", "page down", "page up"):
             amt = 500 if "up" in clean else -500
             res = GLOBAL_REGISTRY.execute_tool("screen_interact", {"action": "scroll", "amount": amt})
@@ -472,11 +532,22 @@ def try_handle_local_command(
             open_app_match = re.match(r"^(?:open|launch|start|run)(?:\s+up)?(?:\s+(?:the|an|app))?\s+([a-zA-Z0-9_\-\s\.]+)$", clean)
             if open_app_match:
                 app_name = open_app_match.group(1).strip()
-                if app_name not in (
-                    "file", "document", "pdf", "camera", "screen", "desktop",
-                    "gesture", "gestures", "hand gesture", "hand gestures",
-                    "screenshot", "weather", "song", "music", "video",
-                    "diagnostics", "diagnostic", "morning briefing", "briefing",
+                prose_tokens = re.search(
+                    r"\b(?:and|then|after|file|folder|manager|search|scroll|wallpaper|screenshot|draw|canvas|dictation|typing|type|write|play|volume|brightness)\b",
+                    app_name,
+                )
+                if (
+                    len(app_name.split()) <= 3
+                    and "," not in app_name
+                    and not prose_tokens
+                    and app_name not in (
+                        "file", "document", "pdf", "camera", "screen", "desktop",
+                        "gesture", "gestures", "hand gesture", "hand gestures",
+                        "canvas", "canvas mode", "hand gesture canvas",
+                        "dictation", "dictation mode", "live typing", "voice typing",
+                        "screenshot", "weather", "song", "music", "video",
+                        "diagnostics", "diagnostic", "morning briefing", "briefing",
+                    )
                 ):
                     res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "open", "app_name": app_name})
                     if tool_cb:
@@ -486,7 +557,11 @@ def try_handle_local_command(
             close_app_match = re.match(r"^(?:close|quit|kill|terminate|exit)\s+(?:the\s+)?([a-zA-Z0-9_\-\s\.]+)$", clean)
             if close_app_match:
                 app_name = close_app_match.group(1).strip()
-                if app_name not in ("gesture", "gestures", "hand gesture"):
+                if (
+                    len(app_name.split()) <= 3
+                    and not re.search(r"\b(?:and|then|all|tab|window)\b", app_name)
+                    and app_name not in ("gesture", "gestures", "hand gesture", "canvas", "dictation")
+                ):
                     res = GLOBAL_REGISTRY.execute_tool("app_launcher", {"action": "close", "app_name": app_name})
                     if tool_cb:
                         tool_cb("app_launcher", {"action": "close", "app_name": app_name}, res)
@@ -510,6 +585,56 @@ def try_handle_local_command(
             if tool_cb:
                 tool_cb("hand_gesture", {"action": "activate"}, res)
             return (res.message, "hand_gesture", res)
+
+    if not negated and not question:
+        # ── 10b. HAND-GESTURE CANVAS MODE & VOICE DRAWING ───────────────────────
+        if clean in (
+            "open canvas", "canvas mode", "start canvas", "hand gesture canvas",
+            "open hand gesture canvas", "canvas chalu kar", "canvas kholo",
+        ):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "canvas"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "canvas"}, res)
+            return (res.message, "hand_gesture", res)
+
+        if clean in ("clear canvas", "erase canvas", "canvas saaf kar", "canvas clear kar"):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "clear"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "clear"}, res)
+            return (res.message, "hand_gesture", res)
+
+        if clean in ("save canvas", "save drawing", "save artwork"):
+            res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "save"})
+            if tool_cb:
+                tool_cb("hand_gesture", {"action": "save"}, res)
+            return (res.message, "hand_gesture", res)
+
+        draw_match = (
+            re.match(r"^(?:open\s+canvas\s+and\s+)?(?:draw|sketch)\s+(.+?)\s+(?:on|in)\s+(?:the\s+)?(?:hand\s+gesture\s+)?(?:air\s+)?canvas$", clean)
+            or re.match(r"^(?:in|on)\s+(?:the\s+)?(?:hand\s+gesture\s+)?canvas\s+(?:draw|sketch)\s+(.+)$", clean)
+            or re.match(r"^hand\s+gesture\s+(?:mein|me)\s+(?:canvas\s+(?:chalu|open)\s+karke\s+)?(.+?)\s+draw\s+kar(?:o|de)?$", clean)
+            or re.match(r"^canvas\s+(?:mein|me)\s+(.+?)\s+draw\s+kar(?:o|de)?$", clean)
+        )
+        if not draw_match:
+            # Also handle bare instant math shapes (e.g. "draw benzene ring", "draw a golden star")
+            # in 0 ms without waiting for a cloud LLM round-trip.
+            bare_draw = re.match(r"^(?:draw|sketch)\s+(?:a|an|the|ek\s+)?([a-z0-9\s#]+)$", clean)
+            if bare_draw:
+                cand = bare_draw.group(1).strip()
+                if re.search(
+                    r"\b(?:benzene|circle|square|rectangle|triangle|diamond|rhombus|pentagon|hexagon|"
+                    r"star|heart|arrow|infinity|spiral|house|smiley|smile|happy face|axes|graph|grid|sun)\b",
+                    cand,
+                ):
+                    draw_match = bare_draw
+        if draw_match:
+            draw_prompt = draw_match.group(1).strip()
+            draw_prompt = re.sub(r"^(?:a|an|the|ek)\s+", "", draw_prompt).strip()
+            if draw_prompt and len(draw_prompt) >= 2:
+                res = GLOBAL_REGISTRY.execute_tool("hand_gesture", {"action": "draw", "drawing": draw_prompt})
+                if tool_cb:
+                    tool_cb("hand_gesture", {"action": "draw", "drawing": draw_prompt}, res)
+                return (res.message, "hand_gesture", res)
 
         if any(p in clean for p in (
             "stop hand gesture", "deactivate hand gesture", "turn off hand gesture",

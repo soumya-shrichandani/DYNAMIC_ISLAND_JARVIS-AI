@@ -583,6 +583,102 @@ class DesktopOverlay:
 
         self._draw_reticle(screen_x, screen_y, mode="erase")
 
+    def draw_normalized_strokes(
+        self,
+        strokes: list[dict],
+        animate: bool = True,
+        label: str = "",
+    ) -> int:
+        """
+        Renders normalized [0..1000] vector strokes onto the transparent desktop overlay.
+        All items carry tags='drawing' and are tracked in _stroke_ids so the hand-gesture
+        eraser and fist-clear work seamlessly on JARVIS-drawn artwork.
+        """
+        self._sync_screen_bounds()
+        self.lift_pen()
+        self.hide_reticles()
+        if not strokes:
+            return 0
+
+        drawn = 0
+        total_pts = sum(len(s.get("points") or []) for s in strokes if isinstance(s, dict))
+        max_anim_budget = 0.85
+        step_delay = min(0.008, max_anim_budget / max(1, total_pts)) if animate else 0.0
+
+        # Uniform 1:1 centered square projection keeps circles, hexagons, benzene rings,
+        # squares, and stars geometrically accurate on 16:9 / 16:10 / ultrawide monitors.
+        side = min(self.width, self.height) * 0.80
+        offset_x = (self.width - side) / 2.0
+        offset_y = (self.height - side) / 2.0
+
+        for stroke in strokes[:30]:
+            if not isinstance(stroke, dict):
+                continue
+            raw_pts = stroke.get("points") or []
+            if len(raw_pts) < 2:
+                continue
+            color = str(stroke.get("color") or self.draw_color or config.COLOR_DRAW_LINE)
+            if not (color.startswith("#") and len(color) == 7):
+                color = self.draw_color or config.COLOR_DRAW_LINE
+            try:
+                width = max(2, min(14, int(stroke.get("width") or config.LINE_WIDTH)))
+            except (TypeError, ValueError):
+                width = config.LINE_WIDTH
+            use_smooth = bool(stroke.get("smooth", False))
+
+            screen_pts: list[float] = []
+            for pt in raw_pts[:80]:
+                if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                    continue
+                try:
+                    nx = max(0.0, min(1000.0, float(pt[0])))
+                    ny = max(0.0, min(1000.0, float(pt[1])))
+                except (TypeError, ValueError):
+                    continue
+                screen_pts.extend([offset_x + (nx / 1000.0) * side, offset_y + (ny / 1000.0) * side])
+
+            if len(screen_pts) < 4:
+                continue
+
+            line_kwargs: dict = {
+                "fill": color,
+                "width": width,
+                "capstyle": tk.ROUND,
+                "joinstyle": tk.ROUND,
+                "smooth": use_smooth,
+                "tags": "drawing",
+            }
+            if use_smooth:
+                line_kwargs["splinesteps"] = 12
+
+            if animate and step_delay > 0.0:
+                prog_pts = screen_pts[:4]
+                item_id = self.canvas.create_line(*prog_pts, **line_kwargs)
+                self._register_stroke_id(item_id)
+                for idx in range(4, len(screen_pts), 2):
+                    prog_pts.extend(screen_pts[idx:idx + 2])
+                    self.canvas.coords(item_id, *prog_pts)
+                    try:
+                        self.root.update_idletasks()
+                        self.root.update()
+                    except tk.TclError:
+                        return drawn
+                    time.sleep(step_delay)
+            else:
+                item_id = self.canvas.create_line(*screen_pts, **line_kwargs)
+                self._register_stroke_id(item_id)
+            drawn += 1
+
+        if drawn:
+            pill_msg = f"DRAWN: {label.upper()[:28]}" if label else f"SKETCHED ({drawn} STROKES)"
+            self.show_pill(pill_msg, color=self.draw_color, duration=2.2)
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except tk.TclError:
+                pass
+        return drawn
+
     def clear_canvas(self) -> None:
         self.lift_pen()
         self.canvas.delete("drawing")

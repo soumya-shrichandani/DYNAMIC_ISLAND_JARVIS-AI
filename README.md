@@ -1,98 +1,354 @@
 # ◈ J.A.R.V.I.S. AI — Dynamic Island Edition
-### Morphing Desktop Dynamic Island with Hybrid Voice, UIA + Vision Clicking, Hand Gestures, Notifications & Autonomous Tools
+### Morphing Desktop Dynamic Island with Visual Guide Mode, Live Voice Dictation, Multi-Step Autonomy, Voice-Driven Hand-Gesture Canvas & Hybrid AI Control
 **Made by — Soumya shrichandani**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-00f3ff.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-Dynamic%20Island%20(PyQt6)-00ff88.svg?style=for-the-badge&logo=qt&logoColor=white)](gui/dynamic_island.py)
+[![Gestures](https://img.shields.io/badge/Gestures-MediaPipe%20Air--Mouse%20%26%20Canvas-ff4da6.svg?style=for-the-badge)](gesture_v3/core/system.py)
 [![Themes](https://img.shields.io/badge/Themes-10%20Live%20Palettes%20%2B%20Transparency-bd00ff.svg?style=for-the-badge)](gui/theme_engine.py)
 [![Voice](https://img.shields.io/badge/Voice-Edge--TTS%20%2B%2016kHz%20Hybrid%20STT-ffb700.svg?style=for-the-badge)](core/stt_engine.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 ---
 
+## 🎬 DEMO VIDEO OF JARVIS
+
+**I asked JARVIS to build a Car Racing Game — and it built, structured, and launched a playable 2D game completely live!** *(49s • 1080p • `core/`, `entities/`, `config.py`, `main.py` generated autonomously right beneath the Dynamic Island)*
+
+<p align="center">
+  <a href="assets/demo/jarvis_car_racing_demo.mp4">
+    <img src="assets/demo/jarvis_car_racing_poster.jpg" alt="DEMO VIDEO OF JARVIS — Car Racing Game Built Live" width="95%" />
+  </a>
+</p>
+
+<p align="center">
+  ▶️ <b><a href="assets/demo/jarvis_car_racing_demo.mp4">Watch / Download Demo Video (MP4 — 6.7 MB, 1080p)</a></b>
+</p>
+
+---
+
 ## ✨ Screenshots
 
+### Dynamic Island UI
 | Compact Pill | Expanded Command Island | Inline Customize & Settings |
 | :---: | :---: | :---: |
 | ![Compact Dynamic Island](assets/screenshots/island_compact.png) | ![Expanded Dynamic Island](assets/screenshots/island_expanded.png) | ![Dynamic Island Settings](assets/screenshots/island_settings.png) |
 
+### Feature Showcase
+| Voice-Driven AI Canvas (Live!) | Air-Mouse Hand Gesture | Visual Guide Overlay | Live Voice Dictation |
+| :---: | :---: | :---: | :---: |
+| ![Voice-Driven AI Canvas](assets/screenshots/gesture_canvas.png) | *Add `gesture_mouse.png`* | *Add `visual_guide.png`* | *Add `live_dictation.png`* |
+
 ---
 
-## 🚀 Highlights
+## 🚀 Core Highlights
 
-- **Standalone Morphing Dynamic Island (`gui/dynamic_island.py`):** Lives smoothly at top-center — Chat Deck, Research Lab, Telemetry, Memory, Setup, Settings, and Live HUD pills all open inside one pill with zero legacy windows.
-- **16 kHz DSP Hybrid STT (`core/stt_engine.py`):** DC strip, 85 Hz Butterworth high-pass filter, silence gate, capped 8× auto-gain, HTTP keep-alive Google STT with `show_all` confidence selection, and optional Gemini Flash-Lite rescue for Hinglish / quiet Bluetooth headsets (`stt_mode`: `"auto"`, `"google"`, `"gemini"`).
-- **Element-First Screen Clicking (`actions/screen_vision.py`, `core/screenview.py`, `core/screenact.py`):** Resolves real Windows UI Automation elements first (skipping disabled/off-screen/covered controls and refusing OS-flagged password fields), falling back to DPI-aware, HUD-masked Gemini `box_2d` vision grounding with stuck-loop abort and `pyautogui.FAILSAFE = True`.
-- **10 Live Themes & Transparency:** Instant theme switching and glass transparency (`45%`–`100%`) across the entire Dynamic Island.
-- **Native Windows Detection:** Read-only Action Center notification reader (WAL-aware SQLite), OTP masking (titles, senders, bodies & clipboard toast), live volume/mute/battery/clipboard pills.
-- **Hand Gesture Controller (`gesture_v3/`):** Dedicated MediaPipe cursor/click/scroll/drawing process with palm-scaled thresholds, pinch hysteresis, 64-bit safe Win32 overlay, and guaranteed `try/finally` camera/drag cleanup.
-- **Authenticated Remote Dashboard (`dashboard/server.py`):** Defaults to `127.0.0.1:8080` with an auto-generated CSPRNG token and strict origin/CORS checks. Set `"host": "0.0.0.0"` in `config/config.json` only if you want phone control on your LAN, then open the tokenized URL printed in the console.
+- **AI Brain First (Online) + Hardcoded Fast Fallback (Offline) (`core/engine.py`, `core/llm_matrix.py`):** When online with an API key, **every** command goes straight to the AI Brain first (up to **12 tool-chaining steps**) so natural language, Hinglish, and compound multi-task requests work without rigid regex hijacking. If offline or unreachable (and zero tools ran), JARVIS falls back cleanly to hardcoded offline basic tasks (`volume`, `brightness`, `lock`, `sleep`, `screenshot`, `time`, `date`, `open/close app`, `hand gesture`, basic math shapes).
+- **Honest Multi-Step Verification:** Every tool reports `done`, `failed`, or `unverified` explicitly. The orchestrator grounds real OS user paths (`Home`, `OneDrive\Desktop`, `Pictures`, `Downloads`, `Documents`) and forbids claiming `"all done"` when an executed step actually failed or remained unverified.
+- **Standalone Morphing Dynamic Island (`gui/dynamic_island.py`):** Lives cleanly at top-center — Chat Deck, Deep Research Lab, Live Telemetry, Neural Memory, Settings, `LIVE TYPING` dictation pill, and Windows toast alerts all live inside one obsidian pill.
+- **Visual Guide Mode (`gui/guide_overlay.py`):** Transparent, click-through PyQt6 overlay that draws an animated glowing bounding box, corner brackets, directional arrow, and step callout directly on top of any app **without clicking or stealing focus** — ideal for learning new software or walking through risky settings step by step.
+- **Live Voice Dictation (`core/dictation.py`):** Streams finalized speech chunks straight into whatever text box you have focused as you talk, with smart spacing/capitalization, spoken punctuation & editing commands, password-field refusal, Dynamic Island self-focus protection, and instant `Esc × 2` stop.
+- **Single-Command Multi-Step Autonomy (`core/auto_driver.py`):** Completes complex UI tasks in one instruction (`Observe → Plan → Act → Verify`, default `max_steps=8`, cap `12`) preferring exact Windows UI Automation elements before falling back to masked DPI-aware vision grounding, with stuck-loop abort and `pyautogui.FAILSAFE = True`.
+- **Global `Esc × 2` Kill Switch (`core/kill_switch.py`):** Edge-triggered double-tap `Escape` (within `0.45s`) immediately aborts autonomous tasks, live dictation, visual guide highlights, and active speech from anywhere on Windows.
+- **AI Hand Gesture Workstation + Voice-Driven Canvas Drawing (`gesture_v3/`, `actions/canvas_draw.py`):** Isolated MediaPipe optical air-mouse and transparent desktop overlay canvas. Open the canvas by voice, ask JARVIS to sketch math shapes (0 ms instant!) or custom AI vector drawings, and keep drawing/erasing right over them with your hand.
+- **16 kHz DSP Hybrid STT (`core/stt_engine.py`):** DC offset removal, 85 Hz Butterworth high-pass filter, silence gate, capped 8× auto-gain, HTTP keep-alive Google STT with `show_all` confidence selection, plus optional Gemini Flash-Lite rescue for Hinglish and quiet Bluetooth headsets (`stt_mode`: `"auto"`, `"google"`, `"gemini"`).
+- **Element-First Screen Clicking (`actions/screen_vision.py`, `core/screenview.py`, `core/screenact.py`):** Matches real Windows UIA controls first (skipping disabled, off-screen, or covered widgets and refusing password boxes), with DPI-aware, HUD-masked Gemini `box_2d` grounding fallback.
+- **10 Live Themes & Glass Transparency:** Switch themes and adjust opacity (`45%`–`100%`) live without restarting.
+- **Native Windows Notifications & Live Pills:** Read-only WAL-aware Action Center SQLite reader, OTP masking across titles/senders/bodies/clipboard, and live volume/mute/battery/clipboard pills.
+- **Authenticated Mobile Dashboard (`dashboard/server.py`):** FastAPI + WebSocket bridge bound to `127.0.0.1:8080` by default with auto-generated CSPRNG token and strict origin/CORS checks.
+
+---
+
+## 🖐️ Hand Gesture Workstation — Complete Guide
+
+JARVIS includes a dedicated, low-latency optical hand-tracking workstation (`gesture_v3/`) powered by **MediaPipe Hands**, a `OneEuroFilter` + `dt`-aware `PhysicsCursor`, palm-size scale-invariant thresholds, and a 64-bit safe transparent Win32 drawing overlay. It runs in an isolated child process (`gesture_runner.py`) with a local authenticated loopback IPC bridge (`gesture_v3/ipc.py`) so JARVIS voice commands can control it live.
+
+### How to Activate
+
+| Method | Command / Action | Result |
+| :--- | :--- | :--- |
+| **Voice / Text (Air-Mouse)** | `"Activate hand gesture"` / `"Start hand gesture"` / `"Turn on hand gesture"` | Launches webcam tracking in **Mouse Mode** |
+| **Voice / Text (Direct Canvas)** | `"Open canvas"` / `"Canvas mode"` / `"Hand gesture canvas"` / `"Canvas chalu kar"` | Auto-starts tracker (if needed) and opens **Canvas Overlay** |
+| **Voice / Text (Canvas + Sketch)** | `"Draw a benzene ring on canvas"` / `"Hand gesture mein canvas chalu karke star draw kar"` | Opens Canvas Overlay, sketches neon vector strokes live, keeps hand tracking active |
+| **Voice / Text (Switch / Stop)** | `"Toggle hand gesture"` / `"Hand gesture status"` / `"Stop hand gesture"` | Switches, inspects current mode, or cleanly exits |
+| **Dynamic Island UI** | Click the **Hand Gesture** quick action button inside the expanded island | Toggles the Hand Gesture Workstation |
+| **Standalone CLI** | `python gesture_runner.py` | Runs the workstation directly without the main Dynamic Island UI |
+
+**Camera & Active Zone Specs:**
+- Opens webcam index `0` automatically and falls back to index `1` if unavailable.
+- Captures at **1280 × 720 MJPG**, target **30 FPS**, 1-frame buffer for minimal latency.
+- Uses **10% edge margins** (`CANVAS_MARGIN_X = 0.10`, `CANVAS_MARGIN_Y = 0.10`) so moving your hand inside the central **80%** of the frame reaches every corner of your monitor comfortably.
+
+### Mode Flow
+
+```mermaid
+flowchart LR
+    M["MOUSE MODE (Default)"] -- "Rock Sign (0.8s hold) OR Voice: 'Open canvas'" --> C["CANVAS OVERLAY MODE"]
+    C -- "Rock Sign (0.8s hold) OR Voice: 'Mouse mode'" --> M
+    M -- "Thumbs-Up (0.45s hold)" --> S["SLEEP MODE"]
+    C -- "Thumbs-Up (0.45s hold)" --> S
+    S -- "Thumbs-Up (0.45s hold) OR Voice command" --> M
+```
+
+### Global Controls (Work in Mouse & Canvas Modes)
+
+| Gesture | Hand Pose | Timing / Cooldown | Action |
+| :--- | :--- | :--- | :--- |
+| **Thumbs-Up** | Thumb extended upward; index, middle, ring curled; pinky down | Hold `0.45s` • Cooldown `0.80s` | Toggle **Sleep / Wake** (pauses all clicks, drags & drawing safely) |
+| **Rock Sign** 🤘 | Index + pinky extended; middle & ring curled | Hold `0.80s` • Cooldown `1.50s` | Toggle **Desktop Canvas Overlay ON/OFF** *(disabled while Color Wheel is open)* |
+
+### Air-Mouse Mode Gestures (Default)
+
+| Gesture | Hand Pose | Notes / Protection | Action |
+| :--- | :--- | :--- | :--- |
+| **Open Palm** 🖐️ | All 5 fingers extended | Smoothed by `OneEuroFilter` + `PhysicsCursor` | Move mouse cursor |
+| **Index + Thumb Pinch** 🤏 | Thumb tip touches index tip | Confidence hysteresis `>= 0.80`, velocity-gated, cooldown `0.40s` | **Left Click** |
+| **Middle + Thumb Pinch** | Thumb tip touches middle tip | Confidence hysteresis `>= 0.80`, velocity-gated, cooldown `0.40s` | **Right Click** |
+| **Peace Sign** ✌️ | Index + middle extended; ring & pinky curled | Move hand up or down vertically | **Vertical Scroll** |
+| **Closed Fist** ✊ | All 4 fingers curled, thumb tucked | Latched toggle, cooldown `1.00s` (auto-releases on hand loss / mode switch / exit) | **Toggle Left-Click Drag ON/OFF** |
+
+### Transparent Canvas Overlay Mode Gestures
+
+Everything draws onto a transparent, topmost, click-through desktop layer directly over your open apps!
+
+| Gesture | Hand Pose | Precision / Timing | Action |
+| :--- | :--- | :--- | :--- |
+| **1 Finger** ☝️ | Index extended only | 2-frame hysteresis, neon spline (`LINE_WIDTH = 6`, default `#00FFFF`) | **Draw** continuous smooth curve |
+| **2 Fingers (Peace)** ✌️ | Index + middle extended | Pen lifted, gold-accented crosshair | **Hover** reticle (reposition without drawing) |
+| **3 Fingers** | Index + middle + ring extended; pinky curled | Eraser ring `30 px` radius (works on both hand strokes & JARVIS strokes!) | **Erase** strokes underneath |
+| **Call Sign** 🤙 | Thumb up + pinky extended; index/middle/ring curled | Hold `0.35s` to open; hover slice for `0.30s` to lock (`55 px`–`185 px` ring); Fist or Rock closes | Open **Radial Color Wheel** |
+| **Closed Fist** ✊ | All 4 fingers curled, thumb tucked | `8` confirmation frames + continuous `0.80s` hold (progress bar shown) | **Clear Entire Canvas** |
+
+### Radial Color Wheel & Keyboard Shortcuts *(when the OpenCV preview window is focused)*
+
+| Key | Color / Action | Hex / Output |
+| :---: | :--- | :--- |
+| `1` | **JARVIS Cyan** *(default)* | `#00FFFF` |
+| `2` | **Stark Red** | `#FF2A2A` |
+| `3` | **Iron Gold** | `#FFD700` |
+| `4` | **Matrix Green** | `#00FF66` |
+| `5` | **Hologram Purple** | `#BF00FF` |
+| `C` | Clear entire canvas *(Canvas mode)* | Removes all drawn strokes |
+| `S` | Save canvas screenshot *(Canvas mode)* | `drawings/gesture_canvas_YYYYMMDD_HHMMSS.png` |
+| `Esc` | Close Color Wheel *(if open)*, otherwise quit | Releases drag, camera & tracker cleanly |
+| `Q` | Quit workstation | Releases drag, camera & tracker cleanly |
+
+### Hand-Gesture Safety & Troubleshooting
+
+- **Emergency Exit:** Slamming the cursor into a screen corner triggers `pyautogui.FAILSAFE = True`, immediately releasing any active drag and stopping the workstation.
+- **Hand Loss / Disconnect:** Losing your hand automatically releases active drags and resets smoothing buffers. After `30` consecutive camera read errors, the loop exits cleanly via `try/finally`.
+- **Lighting & Framing Tips:** Keep your face/chest evenly lit (avoid strong backlighting behind your hand), stay ~50–80 cm from the webcam, and keep your hand inside the central 80% zone.
+- **Pinch Not Clicking?** Hold your wrist steady for ~0.2s while pinching — the velocity gate intentionally ignores accidental pinches during fast hand sweeps.
+- **No Webcam Found?** Ensure no other app (Zoom/Meet/Camera app) holds the webcam; JARVIS tries index `0` then `1`.
+
+---
+
+## 🎨 Voice-Driven Canvas Drawing (`actions/canvas_draw.py`)
+
+Tell JARVIS to draw anything straight onto the transparent hand-gesture canvas — it automatically launches the overlay (if closed), switches into Canvas mode, and renders glowing vector strokes in real time. Because every JARVIS-drawn stroke uses the same `"drawing"` tag and stroke tracker as manual drawing, **you can annotate or erase over JARVIS's drawing with your hand immediately afterward**.
+
+- **Hybrid Canvas Drawing (Instant Math + Live AI Art):**
+  - **20 Instant 0 ms Math Primitives** *(exact geometric formulas, works offline too):* `circle` / `ring` / `ball`, `square` / `box`, `rectangle`, `triangle`, `diamond` / `rhombus`, `pentagon`, `hexagon`, `benzene`, `star`, `heart`, `arrow`, `infinity`, `spiral`, `house` / `home`, `smiley` / `smile` / `happy face`, `axes` / `graph` / `coordinate` / `xy`, `grid`, `check` / `tick`, `sun`, and `line`.
+  - **Custom AI Vector Sketches** *(generated live by Gemini, no hardcoding!):* Ask for anything custom (e.g., `"Draw a rocket on canvas"`, `"Draw an Iron Man helmet"`, `"Sketch a cat"`). Fast `gemini-3.5-flash-lite` runs first with `thinking_budget=0` fallback, clamping normalized `[0..1000]` strokes to `[40..960, 60..940]` (max 30 strokes, 80 points per stroke).
+  - **True 1:1 Proportions:** `DesktopOverlay.draw_normalized_strokes()` uses uniform centered square scaling (`min(width, height) * 0.80`) with crisp corners (`smooth=False` by default) so circles, hexagons, and benzene rings never stretch into ovals on 16:9 screens.
+- **Color Words Supported:** `cyan`, `blue`, `red`, `gold`, `yellow`, `green`, `emerald`, `purple`, `violet`, `pink`, `orange`, `white`, or any `#RRGGBB` hex code.
+- **Example Commands:**
+  - `"Open canvas"` / `"Canvas chalu kar"`
+  - `"Draw a golden star on canvas"`
+  - `"Hand gesture mein canvas chalu karke benzene ring draw kar"`
+  - `"Clear canvas"` / `"Canvas saaf kar"`
+  - `"Save canvas"` / `"Save drawing"`
+  - `"Switch to mouse mode"` *(via LLM tool call `hand_gesture(action='mouse')`)*
+
+---
+
+## 🧭 Visual Guide Mode (Highlight Without Clicking)
+
+When you want to learn a new app or check where a risky setting lives, JARVIS draws an animated glowing box, corner brackets, curved directional arrow, and obsidian callout label right on your screen — **without ever clicking or stealing focus**.
+
+- **Single Element Highlight:**
+  - `"Show me where the Export button is"`
+  - `"Highlight the Wi-Fi icon"`
+  - `"Guide me to Settings"`
+  - `"Kaha click karu Downloads"` / `"Dikha Save button kaha hai"`
+- **Multi-Step Visual Walkthrough:**
+  - Ask naturally, e.g., `"Walk me through turning on Night Light step by step without clicking"` (triggers `screen_interact(action='guide_steps')`). After highlighting each step, JARVIS waits up to `14s` for you to advance the screen before moving to the next step.
+- **Dismiss Anytime:** `"Clear guide"`, `"Hide highlight"`, `"Guide hatao"`, or tap **`Esc × 2`**.
+
+---
+
+## 🎙️ Live Voice Dictation (Real-Time Typing)
+
+Turn any text box (VS Code, Notepad, Word, WhatsApp Web, email composer) into a live voice pad. While active, `STTEngine` switches to tight chunking (`pause_threshold = 0.35s`, `phrase_time_limit = 3.2s`) and the Dynamic Island shows a persistent **`LIVE TYPING`** pill with a quick **Stop** button.
+
+- **Start Phrases:** `"Start dictation"`, `"Dictation mode"`, `"Live typing"`, `"Start typing"`, `"Voice typing"`, `"Jo bolu likh de"`, `"Likhna shuru kar"`
+- **Stop Phrases:** `"Stop dictation"`, `"Stop typing"`, `"Dictation off"`, `"Exit dictation"`, `"Dictation band karo"`, `"Likhna band karo"`, `"Bas itna hi"` *(or tap **`Esc × 2`** / click **Stop** on the island)*
+- **Built-In Safety:** Refuses to type into OS-protected password fields and refuses to type into the Dynamic Island itself.
+
+### Voice Punctuation & Editing Commands
+
+| Say This | What Happens |
+| :--- | :--- |
+| `"comma"` / `"full stop"` / `"period"` / `"question mark"` / `"exclamation mark"` | Types `,` / `.` / `.` / `?` / `!` *(also works inline inside sentences!)* |
+| `"colon"` / `"semicolon"` / `"dash"` / `"hyphen"` / `"open bracket"` / `"close bracket"` | Types `:` / `;` / ` -` / `-` / ` (` / `)` |
+| `"new line"` / `"next line"` / `"enter"` / `"new paragraph"` | Presses Enter once (or twice for paragraph) & capitalizes next sentence |
+| `"backspace"` / `"delete last word"` / `"scratch that"` | Deletes last character or word (`Ctrl+Backspace`) |
+| `"undo"` / `"select all"` / `"clear line"` / `"tab"` / `"space"` | Runs `Ctrl+Z` / `Ctrl+A` / clears current line / `Tab` / `Space` |
+
+---
+
+## 🤖 Single-Command Multi-Step Autonomy & Global `Esc × 2` Kill Switch
+
+Give JARVIS one high-level UI goal instead of micro-managing every click:
+- e.g., `"Open Notepad, write my meeting checklist, and save it on Desktop"` (invokes `screen_interact(action='auto_task')` or chains up to 8 tool steps in `llm_matrix.py`).
+- **How it stays safe & reliable:**
+  - Bounded `Observe → Plan → Act → Verify` loop (`max_steps = 8` default, hard cap `12`).
+  - Prefers exact Windows UI Automation `element_id` over vision `box_2d` coordinates.
+  - Detects unchanged repeated actions (stuck-loop protection) and stops cleanly instead of clicking forever.
+  - `pyautogui.FAILSAFE = True` stays enabled at all times.
+- **Instant Global Abort — Tap `Escape` Twice (`Esc × 2`):**
+  Polls `GetAsyncKeyState(VK_ESCAPE)` at 40 Hz (`0.45s` double-tap window, `0.60s` cooldown). One double-tap immediately stops:
+  1. Active multi-step autonomous tasks (`auto_driver`)
+  2. Live voice dictation (`GLOBAL_DICTATION`)
+  3. Any active Visual Guide overlay (`GuideOverlay`)
+  4. Active speech synthesis (`GLOBAL_VOICE`)
+  — and flashes a `"Stopped (Esc×2)"` toast alert on the Dynamic Island. You can also say `"stop task"`, `"cancel task"`, or `"abort"`.
 
 ---
 
 ## ⚡ Quickstart
 
-### 1. Install
+### 1. Clone & Install
 ```bash
 git clone https://github.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI.git
 cd DYNAMIC_ISLAND_JARVIS-AI
 pip install -r requirements.txt
 ```
-*(Optional browser automation: `pip install playwright && playwright install chromium`)*
+*(Optional Playwright browser automation: `pip install playwright && playwright install chromium`)*
 
-### 2. Run
+### 2. Launch
 ```bash
 python main.py
 ```
-On Windows you can also double-click `run.bat`, run `.\run.ps1`, open the CLI hub with `python readme.py`, or create a silent desktop icon:
-```bash
-python create_shortcut.py
-```
+On Windows you can also:
+- Double-click **`run.bat`** or run **`.\run.ps1`** (venv-aware, CWD-safe)
+- Launch the interactive diagnostics & architecture CLI hub: **`python readme.py`**
+- Pin a silent desktop icon: **`python create_shortcut.py`**
+- Launch only the hand gesture workstation: **`python gesture_runner.py`**
 
-### 3. Optional Mic / Hinglish Config (`config/config.json`)
+### 3. First-Run API Setup
+Open the **Dynamic Island → Settings** tab to enter your Gemini API key (and optional OpenAI / Groq / DeepSeek / Anthropic fallback keys). Your settings save atomically to `config/config.json` (git-ignored).
+
+---
+
+## ⚙️ Configuration Reference (`config/config.json`)
+
 ```json
-"voice": {
+{
+  "voice": {
     "audio_input_device": "Microphone Array",
     "stt_mode": "auto",
     "stt_language": "en-IN",
     "stt_gemini_fallback": true
+  },
+  "island": {
+    "opacity": 0.94,
+    "size_preset": "normal",
+    "border_glow": true,
+    "show_clock": true,
+    "show_waveform": true,
+    "detect_volume": true,
+    "detect_battery": true,
+    "detect_clipboard": true
+  },
+  "notifications": {
+    "enabled": true,
+    "announce_on_startup": true,
+    "live_toast_alerts": true,
+    "live_voice_alerts": false,
+    "privacy_hide_otp": true
+  },
+  "dashboard": {
+    "host": "127.0.0.1",
+    "port": 8080
+  },
+  "system": {
+    "require_confirmations": false
+  }
 }
 ```
+> **Note:** Set `dashboard.host` to `"0.0.0.0"` only if you intentionally want mobile control over your trusted local Wi-Fi, then open the tokenized URL printed in the startup console.
 
 ---
 
-## 📁 Clean Project Structure
+## 📁 Project Architecture
 
 ```text
 DYNAMIC_ISLAND_JARVIS-AI/
-├── main.py                  # Dynamic Island entrypoint + authenticated dashboard + clean shutdown
-├── readme.py                # CLI diagnostics, voice test, headless bridge & live architecture hub
-├── create_shortcut.py       # Safe env-var Windows Desktop shortcut creator
-├── gesture_runner.py        # Isolated MediaPipe hand-gesture runner
-├── run.bat / run.ps1        # Windows launchers (venv-aware, CWD-safe)
-├── pyproject.toml           # Canonical PEP 621 packaging & dependency metadata
-├── gui/                     # dynamic_island.py, snip_overlay.py, theme_engine.py
-├── core/                    # engine, llm_matrix, local_commander, stt_engine, voice_engine,
-│                            # wake_word, action_registry, atomic_io, safe_http, safety_gate,
-│                            # undo_system, memory_matrix, screenview, screenact, appidentity, routines/
-├── actions/                 # 28 focused, deduplicated action modules
-├── gesture_v3/              # MediaPipe hand gesture & transparent overlay engine
-├── dashboard/               # Authenticated FastAPI + WebSocket mobile bridge
-├── config/                  # config.json.example & locked/atomic config loader
-├── memory/                  # Thread-safe bridges to GLOBAL_MEMORY & config helpers
-└── plugins/                 # Drop-in user plugin directory
+├── main.py                      # Dynamic Island entrypoint + dashboard + clean shutdown
+├── readme.py                    # CLI diagnostics, mic probe & architecture hub
+├── create_shortcut.py           # Env-var-safe Windows Desktop shortcut creator
+├── gesture_runner.py            # Isolated MediaPipe hand-gesture launcher
+├── run.bat / run.ps1            # Venv-aware Windows launchers
+├── pyproject.toml               # Canonical PEP 621 packaging & dependencies
+├── requirements.txt             # Runtime Python requirements
+├── assets/
+│   ├── demo/                    # Live Car Racing Game demo video & poster
+│   └── screenshots/             # README & UI showcase screenshots
+├── gui/
+│   ├── dynamic_island.py        # Morphing obsidian Dynamic Island (all inline views & pills)
+│   ├── guide_overlay.py         # Click-through animated Visual Guide box + arrow overlay
+│   ├── snip_overlay.py          # Interactive region snip-to-explain overlay
+│   └── theme_engine.py          # 10 live color palettes & color helpers
+├── core/
+│   ├── engine.py                # Central orchestrator (dictation, guide, kill-switch, queue)
+│   ├── auto_driver.py           # Single-command multi-step Observe→Plan→Act→Verify loop
+│   ├── dictation.py             # Real-time chunked live voice typing & edit commands
+│   ├── kill_switch.py           # Global 40 Hz Windows Esc×2 abort switch
+│   ├── llm_matrix.py            # Gemini ladder + OpenAI/Groq/DeepSeek/Ollama/LM Studio
+│   ├── local_commander.py       # Zero-latency offline command dispatcher
+│   ├── stt_engine.py            # 16 kHz DSP hybrid Google + Gemini Flash-Lite STT
+│   ├── voice_engine.py          # Edge-TTS playback & lip/viseme level callbacks
+│   ├── wake_word.py             # Standby / awake gating ('Hey Jarvis')
+│   ├── screenview.py            # Windows UIA element tree + DPI-aware capture
+│   ├── screenact.py             # Protected-field-safe SendInput/click/type/scroll executor
+│   ├── action_registry.py       # Dynamic tool discovery & schema registry (29 tools)
+│   ├── atomic_io.py / safe_http.py / safety_gate.py / undo_system.py
+│   ├── memory_matrix.py / audio_manager.py / appidentity.py / code_checks.py
+│   └── routines/                # Scheduled reminders & check-in engine
+├── actions/
+│   ├── canvas_draw.py           # 0 ms math primitives + Gemini AI vector polyline generator
+│   ├── hand_gesture.py          # Supervisor + IPC bridge for gesture_runner.py
+│   ├── screen_vision.py         # UIA + masked Vision clicking, guide, guide_steps & auto_task
+│   └── ... (25 more focused OS, web, dev, file, media, notification & telemetry modules)
+├── gesture_v3/
+│   ├── config.py                # All gesture timings, colors, margins & physics constants
+│   ├── ipc.py                   # Authenticated 127.0.0.1 ephemeral JSON-line IPC server/client
+│   ├── core/system.py           # Main webcam loop, state machine & live IPC command pump
+│   ├── intent/classifier.py     # Palm-scaled, hysteresis-gated gesture classifier
+│   ├── control/mouse_physics.py # dt-aware accelerated air-mouse cursor
+│   ├── perception/              # MediaPipe tracker, OneEuroFilter, AdaptiveSmoother
+│   ├── drawing/desktop_overlay.py # Transparent Win32 neon spline + AI vector canvas
+│   └── ui/hud.py                # Cyber-skeleton preview HUD
+├── dashboard/                   # Authenticated FastAPI + WebSocket mobile bridge
+├── config/                      # config.json.example & locked atomic config loader
+├── memory/                      # Thread-safe bridges to GLOBAL_MEMORY
+└── plugins/                     # Drop-in user plugin directory
 ```
 
 ---
 
 ## 🔒 Security & Privacy
-- `config/config.json`, `.env`, `config/temp`, and `memory/notifications_state.json` are excluded in `.gitignore`.
-- Remote dashboard requires an auto-generated bearer/query token and defaults to `127.0.0.1`.
-- Config and memory files are written atomically (`fsync` + `os.replace`) under locks.
-- Notifications, web snippets, screen text, and shell outputs are framed as untrusted data (`<<<UNTRUSTED>>>`).
+
+- `config/config.json`, `.env`, `config/temp/`, `drawings/`, and `memory/notifications_state.json` are excluded via `.gitignore`.
+- Both `dashboard/server.py` and `gesture_v3/ipc.py` bind to `127.0.0.1` with auto-generated CSPRNG tokens verified via constant-time comparison (`secrets.compare_digest`).
+- Config, memory, and IPC descriptor files are written atomically (`fsync` + `os.replace`) under thread locks.
+- Notifications, web snippets, screen text, and shell outputs are isolated as untrusted data (`<<<UNTRUSTED>>>`).
+- Password fields and the Dynamic Island window are explicitly protected from automated typing and live dictation.
 
 ---
 
 ## 📜 Author & License
+
 Engineered by **Soumya shrichandani**.  
 Licensed under the **MIT License** — see [LICENSE](LICENSE) for details.

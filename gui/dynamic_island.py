@@ -71,12 +71,14 @@ except ImportError:
 
 from config import get_first_name, load_config, save_config, update_section
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
+from core.dictation import GLOBAL_DICTATION
 from core.engine import GLOBAL_ENGINE
 from core.memory_matrix import GLOBAL_MEMORY
 from core.safety_gate import GLOBAL_SAFETY_GATE
 from core.stt_engine import GLOBAL_STT
 from core.voice_engine import GLOBAL_VOICE
 from core.wake_word import GLOBAL_WAKE
+from gui.guide_overlay import GuideOverlay
 from gui.theme_engine import THEMES, get_current_theme, parse_color, set_active_theme
 
 _ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -365,6 +367,8 @@ class JarvisDynamicIsland(QWidget):
     sig_confirm_request = pyqtSignal(str, str, str)
     sig_confirm_hide = pyqtSignal(str)
     sig_snip_request = pyqtSignal(str)
+    sig_guide_show = pyqtSignal(int, int, int, int, str, str, float)
+    sig_guide_clear = pyqtSignal()
     sig_shortcut_done = pyqtSignal(bool, str)
     sig_undo_done = pyqtSignal(bool, str)
     sig_screen_captured = pyqtSignal(str)
@@ -438,6 +442,7 @@ class JarvisDynamicIsland(QWidget):
         self._is_pinned = False
         self._quitting = False
         self._snip_overlay = None
+        self._guide_overlay = GuideOverlay()
         self._snip_launching = False
         self._screen_explain_launching = False
         self._pre_snip_mode: Optional[str] = None
@@ -1455,6 +1460,8 @@ class JarvisDynamicIsland(QWidget):
         self.sig_confirm_request.connect(self._show_confirm_dialog)
         self.sig_confirm_hide.connect(self._hide_confirm_dialog)
         self.sig_snip_request.connect(self._start_snip_explain)
+        self.sig_guide_show.connect(self._guide_overlay.highlight_rect)
+        self.sig_guide_clear.connect(self._guide_overlay.clear_guide)
         self.sig_shortcut_done.connect(self._on_shortcut_done)
         self.sig_undo_done.connect(self._on_undo_done)
         self.sig_screen_captured.connect(self._on_screen_explain_captured)
@@ -1467,6 +1474,8 @@ class JarvisDynamicIsland(QWidget):
         GLOBAL_ENGINE.add_tool_callback(self.sig_tool_card.emit)
         GLOBAL_ENGINE.add_alert_callback(self.sig_alert.emit)
         GLOBAL_ENGINE.add_snip_callback(self.sig_snip_request.emit)
+        GLOBAL_ENGINE.add_guide_callback(self.sig_guide_show.emit)
+        GLOBAL_ENGINE.add_guide_clear_callback(self.sig_guide_clear.emit)
         GLOBAL_SAFETY_GATE.register_gui_callbacks(
             show_cb=self._emit_confirm_show,
             hide_cb=self.sig_confirm_hide.emit,
@@ -1850,8 +1859,11 @@ class JarvisDynamicIsland(QWidget):
                     self._vol_com_inited = True
 
                 devs = AudioUtilities.GetSpeakers()
-                iface = devs.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
-                self._vol_endpoint = cast(iface, POINTER(IAudioEndpointVolume))
+                if hasattr(devs, "EndpointVolume"):
+                    self._vol_endpoint = devs.EndpointVolume
+                else:
+                    iface = devs.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+                    self._vol_endpoint = cast(iface, POINTER(IAudioEndpointVolume))
 
             pct = int(round(self._vol_endpoint.GetMasterVolumeLevelScalar() * 100))
             muted = bool(self._vol_endpoint.GetMute())
@@ -2099,6 +2111,8 @@ class JarvisDynamicIsland(QWidget):
         self._status_text = up
         if GLOBAL_AUDIO_MANAGER.is_muted:
             self.lbl_deck_state.setText("MUTED")
+        elif "DICTAT" in up:
+            self.lbl_deck_state.setText("LIVE TYPING")
         elif "LISTEN" in up:
             self.lbl_deck_state.setText("LISTENING")
         elif "VOCAL" in up:
@@ -2113,7 +2127,14 @@ class JarvisDynamicIsland(QWidget):
 
         if self._mode in _FIXED_HEIGHT_MODES:
             return
-        if "THINK" in up:
+        if "DICTAT" in up:
+            self._collapse_timer.stop()
+            self.lbl_banner_badge.setStyleSheet(f"color: {self._accent_hex}; letter-spacing: 0.9px;")
+            self.lbl_banner_badge.setText("◈ J.A.R.V.I.S. • LIVE TYPING")
+            self.lbl_banner_body.setText("Focus any text box and speak — say 'stop dictation' or tap Esc twice to finish.")
+            self.btn_banner_action.setText("Stop")
+            self._set_mode("speaking")
+        elif "THINK" in up:
             self._set_mode("thinking")
         elif "VOCAL" in up:
             if self._mode == "alert" and self._active_alert and self._active_alert[3].lower() == "critical":
@@ -2180,6 +2201,8 @@ class JarvisDynamicIsland(QWidget):
     def _on_banner_action(self) -> None:
         lbl = self.btn_banner_action.text().lower()
         if lbl == "stop":
+            if GLOBAL_DICTATION.active:
+                GLOBAL_DICTATION.stop("island_button")
             self._collapse_to_compact(stop_voice=True)
         elif lbl == "read":
             self._open_inline_page("expanded")
@@ -2462,6 +2485,14 @@ class JarvisDynamicIsland(QWidget):
             except Exception as exc:
                 print(f"[DynamicIsland] Snip close notice: {exc}")
             self._snip_overlay = None
+
+        if getattr(self, "_guide_overlay", None) is not None:
+            try:
+                self._guide_overlay.clear_guide()
+                self._guide_overlay.close()
+            except Exception as exc:
+                print(f"[DynamicIsland] Guide close notice: {exc}")
+            self._guide_overlay = None
 
         for rid, dlg in list(self._confirm_dialogs.items()):
             self._confirm_responded.add(rid)

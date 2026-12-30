@@ -864,7 +864,8 @@ def screen_interact(
     y: Optional[int] = None,
     keys: str = "",
     amount: int = 0,
-    press_enter: bool = False
+    press_enter: bool = False,
+    max_steps: int = 8,
 ) -> ToolExecutionResult:
     """
     Sees the screen and performs safe, element-first mouse/keyboard interactions:
@@ -874,6 +875,9 @@ def screen_interact(
         types Unicode text via SendInput/clipboard (and Enter if `press_enter=True`).
       - 'hotkey' / 'press': normalizes key aliases and presses combo like 'ctrl+c', 'alt+tab'.
       - 'scroll': accepts wheel deltas (e.g. -500) or notch counts (e.g. -4), optionally over `target`.
+      - 'guide': highlights `target` with a glowing click-through box + arrow WITHOUT clicking.
+      - 'guide_steps': runs multi-step Visual Guide Mode highlighting one step at a time.
+      - 'auto_task': executes a multi-step UI goal autonomously (Observe -> Act -> Verify).
     """
     user = get_user_name()
     act = action.lower().strip()
@@ -1061,6 +1065,63 @@ def screen_interact(
             data={"direction": direction, "notches": notches},
         )
 
+    elif act in ("guide", "highlight", "point", "show"):
+        target_str = (target or text or "").strip()
+        if not target_str:
+            return ToolExecutionResult(status="failed", message="Tell me what element on screen to highlight.")
+        resolved, _view, err = _resolve_target(target_str)
+        if resolved is None:
+            return ToolExecutionResult(
+                status="failed",
+                message=err or f"I looked at the screen but couldn't spot '{target_str}' to highlight, {user}.",
+            )
+        if isinstance(resolved, screenview.Element):
+            l, t, w, h = resolved.rect
+            label = resolved.label or target_str
+        else:
+            w, h = 110, 48
+            l, t = int(resolved.x) - w // 2, int(resolved.y) - h // 2
+            label = resolved.label or target_str
+        caption = text.strip() if (text and text.strip() and text.strip() != target_str) else f"Click '{label}'"
+        from core.engine import GLOBAL_ENGINE
+        shown = GLOBAL_ENGINE.request_guide(l, t, w, h, label=caption, step_text="GUIDE", duration_s=7.0)
+        return ToolExecutionResult(
+            status="done" if shown else "unverified",
+            message=(
+                f"Highlighted '{label}' on screen without clicking, {user}."
+                if shown
+                else f"Located '{label}' at ({l + w // 2}, {t + h // 2}), though the Visual Guide overlay isn't attached."
+            ),
+            data={"target": label, "rect": [l, t, w, h], "clicked": False},
+        )
+
+    elif act in ("guide_steps", "walkthrough"):
+        goal_str = (target or text or "").strip()
+        if not goal_str:
+            return ToolExecutionResult(status="failed", message="Tell me what task you want me to guide you through.")
+        from core.auto_driver import run_autonomous_task
+        from core.engine import GLOBAL_ENGINE
+        return run_autonomous_task(
+            goal_str,
+            max_steps=max_steps,
+            mode="guide",
+            status_cb=lambda m: GLOBAL_ENGINE.log(m, "GUIDE"),
+            guide_cb=GLOBAL_ENGINE.request_guide,
+        )
+
+    elif act in ("auto_task", "multi_step", "automate", "drive"):
+        goal_str = (target or text or "").strip()
+        if not goal_str:
+            return ToolExecutionResult(status="failed", message="Give me the full task you want completed in one go.")
+        from core.auto_driver import run_autonomous_task
+        from core.engine import GLOBAL_ENGINE
+        return run_autonomous_task(
+            goal_str,
+            max_steps=max_steps,
+            mode="drive",
+            status_cb=lambda m: GLOBAL_ENGINE.log(m, "AUTO"),
+        )
+
     return ToolExecutionResult(status="failed", message=f"Unknown screen action: '{action}'")
 
 
@@ -1123,7 +1184,59 @@ def explain_screen_doubt(image_path: str = "", question: str = "") -> ToolExecut
             _cleanup_temp_file(target_path)
 
 
+def dictation_control(action: str = "start") -> ToolExecutionResult:
+    """Starts, stops, or reports status of real-time Live Voice Dictation."""
+    from core.dictation import GLOBAL_DICTATION
+
+    act = str(action or "start").strip().lower()
+    user = get_user_name()
+    if act in ("start", "on", "enable", "begin"):
+        started = GLOBAL_DICTATION.start()
+        return ToolExecutionResult(
+            status="done",
+            message=(
+                f"Live typing is active, {user}. Focus any text box and speak — say 'stop dictation' or tap Escape twice to finish."
+                if started
+                else f"Live dictation is already running, {user}."
+            ),
+            data={"active": True},
+        )
+    if act in ("stop", "off", "disable", "end"):
+        total = GLOBAL_DICTATION.stop("tool")
+        return ToolExecutionResult(
+            status="done",
+            message=f"Live dictation stopped — typed {total} characters, {user}.",
+            data={"active": False, "typed_chars": total},
+        )
+    if act in ("status", "check"):
+        return ToolExecutionResult(
+            status="done",
+            message=f"Live dictation is currently {'ACTIVE' if GLOBAL_DICTATION.active else 'OFF'}, {user}.",
+            data={"active": GLOBAL_DICTATION.active},
+        )
+    return ToolExecutionResult(status="failed", message=f"Unknown dictation action: '{action}'. Use 'start', 'stop', or 'status'.")
+
+
 TOOL_DEFINITION = [
+    {
+        "name": "dictation",
+        "description": (
+            "Controls Live Voice Dictation so whatever the user speaks is typed directly into the focused text box "
+            "in real time. Use when the user says things like 'type what I say', 'write down what I speak', "
+            "'start dictation', 'live typing', or 'stop dictation'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "Action: 'start', 'stop', or 'status'"
+                }
+            },
+            "required": ["action"]
+        },
+        "handler": dictation_control
+    },
     {
         "name": "study_explain",
         "description": (
@@ -1166,23 +1279,24 @@ TOOL_DEFINITION = [
     {
         "name": "screen_interact",
         "description": (
-            "Looks at the screen and clicks UI elements, types text into fields, presses hotkeys, or scrolls. "
-            "Use whenever the user asks to click something on screen, type in a box, scroll, or interact with any visible window."
+            "Looks at the screen and clicks UI elements, types text into fields, presses hotkeys, scrolls, "
+            "highlights where to click WITHOUT clicking (Visual Guide Mode), walks through multi-step guides, "
+            "or executes complete multi-step UI tasks autonomously in one command (Esc twice cancels)."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action": {
                     "type": "STRING",
-                    "description": "Action: 'click', 'double_click', 'right_click', 'type', 'hotkey', 'scroll'"
+                    "description": "Action: 'click', 'double_click', 'right_click', 'type', 'hotkey', 'scroll', 'guide', 'guide_steps', 'auto_task'"
                 },
                 "target": {
                     "type": "STRING",
-                    "description": "Visual description of the button/input/element on screen to click (e.g. 'Chrome address bar', 'Play button')"
+                    "description": "Element to click/highlight (e.g. 'Play button', 'Chrome address bar'), or full goal for 'auto_task'/'guide_steps'."
                 },
                 "text": {
                     "type": "STRING",
-                    "description": "Text to type when action is 'type'"
+                    "description": "Text to type when action is 'type', or optional callout caption for 'guide'."
                 },
                 "keys": {
                     "type": "STRING",
@@ -1195,6 +1309,10 @@ TOOL_DEFINITION = [
                 "press_enter": {
                     "type": "BOOLEAN",
                     "description": "Press Enter after typing"
+                },
+                "max_steps": {
+                    "type": "INTEGER",
+                    "description": "Optional step cap (1-12, default 8) for 'auto_task' and 'guide_steps'."
                 }
             },
             "required": ["action"]

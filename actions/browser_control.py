@@ -851,11 +851,24 @@ class _BrowserSession:
 
     async def _get_page(self) -> Page:
         await self._launch()
-        # If somehow page got closed, open a fresh one
-        if self._page is None or self._page.is_closed():
-            self._page = await self._context.new_page()
-            await asyncio.sleep(0.2)
-        return self._page
+        # If the user closed the page or the entire browser window, heal and relaunch cleanly.
+        try:
+            if self._page is None or self._page.is_closed():
+                self._page = await self._context.new_page()
+                await asyncio.sleep(0.2)
+            return self._page
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "closed" not in msg and "target" not in msg:
+                raise
+            print(f"[Browser] Stale context detected ({exc}); resetting & relaunching...")
+            await self._async_close()
+            await self._async_init()
+            await self._launch()
+            if self._page is None or self._page.is_closed():
+                self._page = await self._context.new_page()
+                await asyncio.sleep(0.2)
+            return self._page
 
     async def go_to(self, url: str) -> str:
         raw_url  = url
@@ -1292,7 +1305,20 @@ def browser_control(
             except concurrent.futures.TimeoutError:
                 result = outcome.failed("browser_control", f"browser action '{action}' timed out (60s)")
             except Exception as e:
-                result = outcome.failed("browser_control", f"browser error ({action}): {e}")
+                err_s = str(e)
+                if "closed" in err_s.lower():
+                    try:
+                        _registry.close_one(browser or _registry.active_name())
+                    except Exception:
+                        pass
+                    if action == "search":
+                        base = _SEARCH_ENGINES.get(str(params.get("engine", "google")).lower(), _SEARCH_ENGINES["google"])
+                        nav_url = base + urllib.parse.quote_plus(str(params.get("query", "")))
+                    else:
+                        nav_url = str(params.get("url", "") or "").strip()
+                    result = _open_native(nav_url, browser, incognito=incognito)
+                else:
+                    result = outcome.failed("browser_control", f"browser error ({action}): {e}")
             _log(player, result)
             return result
 
@@ -1368,7 +1394,16 @@ def browser_control(
     except concurrent.futures.TimeoutError:
         result = outcome.failed("browser_control", f"browser action '{action}' timed out (60s)")
     except Exception as e:
-        result = outcome.failed("browser_control", f"browser error ({action}): {e}")
+        err_s = str(e)
+        if "closed" in err_s.lower():
+            try:
+                _registry.close_one(browser or _registry.active_name())
+            except Exception:
+                pass
+            hint = " (The automation browser window was closed — use screen_interact(action='scroll') to control the user's open browser window instead.)" if action == "scroll" else " (The automation browser window was closed and has been reset; retry the command or use screen_interact.)"
+            result = outcome.failed("browser_control", f"browser error ({action}): {err_s}{hint}")
+        else:
+            result = outcome.failed("browser_control", f"browser error ({action}): {e}")
 
     _log(player, result)
     return result
