@@ -13,7 +13,7 @@
 
 ## 🎬 DEMO VIDEO OF JARVIS
 
-**I asked JARVIS to build a Car Racing Game — and it built, structured, and launched a playable 2D game completely live!** *(Auto-playing highlight preview below • Click for full 49s 1080p MP4 with audio)*
+**I asked JARVIS to build a Car Racing Game — and it built, structured, and launched a playable 2D game completely live!** *(Full uncut 49s auto-playing preview below • Click for 1080p MP4 with audio)*
 
 <p align="center">
   <a href="https://github.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI/raw/main/assets/demo/jarvis_car_racing_demo.mp4">
