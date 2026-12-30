@@ -13,16 +13,16 @@
 
 ## 🎬 DEMO VIDEO OF JARVIS
 
-**I asked JARVIS to build a Car Racing Game — and it built, structured, and launched a playable 2D game completely live!** *(49s • 1080p • `core/`, `entities/`, `config.py`, `main.py` generated autonomously right beneath the Dynamic Island)*
+**I asked JARVIS to build a Car Racing Game — and it built, structured, and launched a playable 2D game completely live!** *(Auto-playing highlight preview below • Click for full 49s 1080p MP4 with audio)*
 
 <p align="center">
-  <a href="assets/demo/jarvis_car_racing_demo.mp4">
-    <img src="assets/demo/jarvis_car_racing_poster.jpg" alt="DEMO VIDEO OF JARVIS — Car Racing Game Built Live" width="95%" />
+  <a href="https://github.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI/raw/main/assets/demo/jarvis_car_racing_demo.mp4">
+    <img src="assets/demo/jarvis_car_racing_demo.gif" alt="DEMO VIDEO OF JARVIS — Car Racing Game Built Live" width="95%" />
   </a>
 </p>
 
 <p align="center">
-  ▶️ <b><a href="assets/demo/jarvis_car_racing_demo.mp4">Watch / Download Demo Video (MP4 — 6.7 MB, 1080p)</a></b>
+  🔊 <b><a href="https://github.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI/raw/main/assets/demo/jarvis_car_racing_demo.mp4">Watch / Download Full 1080p MP4 Demo with Audio (6.7 MB)</a></b>
 </p>
 
 ---
