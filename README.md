@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI/raw/main/assets/demo/jarvis_car_racing_demo.mp4">
-    <img src="assets/demo/jarvis_car_racing_demo.gif" alt="DEMO VIDEO OF JARVIS — Car Racing Game Built Live" width="95%" />
+    <img src="https://raw.githubusercontent.com/soumya-shrichandani/DYNAMIC_ISLAND_JARVIS-AI/main/assets/demo/jarvis_car_racing_demo.gif?v=2" alt="DEMO VIDEO OF JARVIS — Car Racing Game Built Live" width="95%" />
   </a>
 </p>
 
