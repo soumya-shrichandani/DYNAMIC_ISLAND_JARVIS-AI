@@ -57,6 +57,9 @@
         "allowed_apps": [],
         "poll_interval_seconds": 6.0
     },
+    "routines": {
+        "startup_briefing": false
+    },
     "island": {
         "setup_completed": false,
         "opacity": 0.94,

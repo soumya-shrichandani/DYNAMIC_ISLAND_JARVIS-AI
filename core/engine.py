@@ -19,6 +19,7 @@ from core.action_registry import GLOBAL_REGISTRY, ToolExecutionResult
 from core.audio_manager import GLOBAL_AUDIO_MANAGER
 from core.auto_driver import cancel_active_task
 from core.dictation import GLOBAL_DICTATION
+from core.focus_shield import GLOBAL_FOCUS
 from core.kill_switch import GLOBAL_KILL_SWITCH
 from core.llm_matrix import GLOBAL_LLM
 from core.local_commander import has_llm_key, try_handle_local_command
@@ -43,6 +44,9 @@ class JarvisEngine:
         self._snip_callbacks: List[Callable[[str], None]] = []
         self._guide_callbacks: List[Callable[[int, int, int, int, str, str, float], None]] = []
         self._guide_clear_callbacks: List[Callable[[], None]] = []
+        self._image_callbacks: List[Callable[[str, bytes, list, int], None]] = []
+        self._image_clear_callbacks: List[Callable[[], None]] = []
+        self._focus_tick_callbacks: List[Callable[[bool, str, int, int], None]] = []
         self._last_activity_mono: float = time.monotonic()
         self._cmd_queue: queue.Queue = queue.Queue()
         self._dispatch_thread: threading.Thread | None = None
@@ -119,6 +123,77 @@ class JarvisEngine:
                 cb()
             except Exception as exc:
                 print(f"[Engine] Guide clear callback error: {exc}")
+
+    def add_image_callback(self, cb: Callable[[str, bytes, list, int], None]) -> None:
+        """Receives (title, image_bytes, candidates, start_idx) for the in-memory ImagePopup."""
+        with self._lock:
+            self._image_callbacks.append(cb)
+
+    def add_image_clear_callback(self, cb: Callable[[], None]) -> None:
+        """Receives clear signal to hide any visible ImagePopup."""
+        with self._lock:
+            self._image_clear_callbacks.append(cb)
+
+    def request_image(
+        self,
+        title: str,
+        image_bytes: bytes,
+        candidates: list,
+        start_idx: int = 0,
+    ) -> bool:
+        """Displays streamed in-memory image bytes in the floating JARVIS ImagePopup card."""
+        with self._lock:
+            cbs = list(self._image_callbacks)
+        if not cbs:
+            return False
+        for cb in cbs:
+            try:
+                cb(str(title), bytes(image_bytes), list(candidates), int(start_idx))
+            except Exception as exc:
+                print(f"[Engine] Image callback error: {exc}")
+        return True
+
+    def clear_image_popup(self) -> None:
+        """Closes any visible floating ImagePopup card."""
+        with self._lock:
+            cbs = list(self._image_clear_callbacks)
+        for cb in cbs:
+            try:
+                cb()
+            except Exception as exc:
+                print(f"[Engine] Image clear callback error: {exc}")
+
+    def add_focus_tick_callback(self, cb: Callable[[bool, str, int, int], None]) -> None:
+        """Receives (active, label, remaining_s, total_s) updates for Dynamic Island Focus Shield."""
+        with self._lock:
+            self._focus_tick_callbacks.append(cb)
+        st = GLOBAL_FOCUS.status()
+        try:
+            cb(bool(st["active"]), str(st["label"]), int(st["remaining_seconds"]), int(st["total_seconds"]))
+        except Exception:
+            pass
+
+    def _on_focus_tick(self, active: bool, label: str, remaining_s: int, total_s: int) -> None:
+        with self._lock:
+            cbs = list(self._focus_tick_callbacks)
+        for cb in cbs:
+            try:
+                cb(active, label, remaining_s, total_s)
+            except Exception as exc:
+                print(f"[Engine] Focus tick callback error: {exc}")
+
+    def _on_focus_event(self, kind: str, label: str, msg: str) -> None:
+        if kind == "nudge":
+            self.emit_alert("focus", f"Focus Shield • {label}", msg, "warning")
+            if not GLOBAL_AUDIO_MANAGER.is_muted and not GLOBAL_VOICE.is_speaking:
+                self.speak(msg)
+        elif kind == "finished":
+            self.emit_alert("focus", f"{label} Complete!", msg, "info")
+            self._emit_message("assistant", msg)
+            if not GLOBAL_AUDIO_MANAGER.is_muted:
+                self.speak(msg)
+        elif kind == "started":
+            self.emit_alert("focus", f"Focus Shield • {label}", msg, "info")
 
     def _emit_message(self, role: str, text: str) -> None:
         with self._lock:
@@ -224,13 +299,21 @@ class JarvisEngine:
             GLOBAL_WAKE.add_state_callback(self._on_wake_state)
             GLOBAL_VOICE.add_speaking_callback(self._on_voice_speaking_state)
             GLOBAL_DICTATION.add_state_callback(self._on_dictation_state)
+            GLOBAL_FOCUS.add_tick_callback(self._on_focus_tick)
+            GLOBAL_FOCUS.add_event_callback(self._on_focus_event)
             GLOBAL_KILL_SWITCH.register("dictation", lambda r: GLOBAL_DICTATION.stop(r))
             GLOBAL_KILL_SWITCH.register("auto_driver", lambda r: cancel_active_task(r))
             GLOBAL_KILL_SWITCH.register("guide", lambda _r: self.clear_guide())
+            GLOBAL_KILL_SWITCH.register("image_popup", lambda _r: self.clear_image_popup())
             GLOBAL_KILL_SWITCH.register("voice", lambda _r: GLOBAL_VOICE.stop())
             GLOBAL_KILL_SWITCH.register(
                 "status_toast",
-                lambda _r: self.emit_alert("system", "Stopped (Esc×2)", "Active task, dictation, and guide cancelled.", "warning"),
+                lambda _r: self.emit_alert("system", "Stopped (Esc×2)", "Active task, dictation, guide & speech cancelled.", "warning"),
+            )
+            GLOBAL_KILL_SWITCH.register_speech_kill("voice", lambda _r: GLOBAL_VOICE.stop())
+            GLOBAL_KILL_SWITCH.register_speech_kill(
+                "toast",
+                lambda _r: self.emit_alert("system", "Silenced (Alt+Q)", "Voice output stopped.", "info"),
             )
 
         GLOBAL_KILL_SWITCH.start()
@@ -274,8 +357,10 @@ class JarvisEngine:
                 print(f"[Engine] Routines shutdown notice: {exc}")
 
         GLOBAL_DICTATION.stop("shutdown")
+        GLOBAL_FOCUS.stop("shutdown")
         cancel_active_task("shutdown")
         self.clear_guide()
+        self.clear_image_popup()
         GLOBAL_KILL_SWITCH.stop()
         GLOBAL_STT.stop()
         GLOBAL_AUDIO_MANAGER.stop_stream()
@@ -402,6 +487,10 @@ class JarvisEngine:
         local commands automatically when offline or unreachable).
         """
         low = (user_text or "").strip().lower().rstrip(".!").strip()
+        if low in ("stop speaking", "shut up", "be quiet", "quiet", "chup", "chup ho ja", "bolna band kar", "silence"):
+            GLOBAL_VOICE.stop()
+            self._restore_idle_status()
+            return True
         if low in ("stop task", "cancel task", "abort task", "abort", "stop everything"):
             cancelled_task = cancel_active_task("voice_stop")
             typed_chars = GLOBAL_DICTATION.stop("voice_stop")
@@ -580,25 +669,29 @@ class JarvisEngine:
                 n_cfg = self._get_notifications_cfg()
                 if n_cfg.get("enabled", True):
                     fresh_notifs = poll_new_incoming_notifications()
-                    for item in fresh_notifs[:3]:
-                        app_label = item.get("app_name", "App")
-                        sender = item.get("sender", "")
-                        body = (item.get("body") or "").strip()
-                        title = f"{app_label} • {sender}" if sender and sender.lower() != app_label.lower() else app_label
-                        if n_cfg.get("live_toast_alerts", True):
-                            self.emit_alert("proactive", title, body[:150], "info")
-                        if (
-                            n_cfg.get("live_voice_alerts", False)
-                            and GLOBAL_WAKE.is_awake
-                            and not GLOBAL_AUDIO_MANAGER.is_muted
-                            and not GLOBAL_VOICE.is_speaking
-                        ):
-                            speak_line = (
-                                f"New {app_label} notification from {sender}."
-                                if sender and sender.lower() != app_label.lower()
-                                else f"New {app_label} notification."
-                            )
-                            self.speak(speak_line)
+                    if GLOBAL_FOCUS.active:
+                        for _item in fresh_notifs[:3]:
+                            GLOBAL_FOCUS.note_suppressed_alert()
+                    else:
+                        for item in fresh_notifs[:3]:
+                            app_label = item.get("app_name", "App")
+                            sender = item.get("sender", "")
+                            body = (item.get("body") or "").strip()
+                            title = f"{app_label} • {sender}" if sender and sender.lower() != app_label.lower() else app_label
+                            if n_cfg.get("live_toast_alerts", True):
+                                self.emit_alert("proactive", title, body[:150], "info")
+                            if (
+                                n_cfg.get("live_voice_alerts", False)
+                                and GLOBAL_WAKE.is_awake
+                                and not GLOBAL_AUDIO_MANAGER.is_muted
+                                and not GLOBAL_VOICE.is_speaking
+                            ):
+                                speak_line = (
+                                    f"New {app_label} notification from {sender}."
+                                    if sender and sender.lower() != app_label.lower()
+                                    else f"New {app_label} notification."
+                                )
+                                self.speak(speak_line)
             except Exception as exc:
                 self.log(f"Notification watcher notice: {exc}", "WARN")
 
@@ -613,7 +706,7 @@ class JarvisEngine:
             def _ready() -> bool:
                 with self._lock:
                     running = self._is_running
-                return running and GLOBAL_WAKE.is_awake and not GLOBAL_VOICE.is_speaking
+                return running and GLOBAL_WAKE.is_awake and not GLOBAL_VOICE.is_speaking and not GLOBAL_FOCUS.active
 
             def _idle() -> float:
                 with self._lock:
@@ -664,6 +757,12 @@ class JarvisEngine:
                     except Exception as exc:
                         self.log(f"Proactive check-in notice: {exc}", "INFO")
                 elif name == "briefing":
+                    try:
+                        from memory.config_manager import get_brief_enabled
+                        if not get_brief_enabled():
+                            return
+                    except Exception:
+                        pass
                     self.process_command("morning briefing", source="routine")
                 elif name == "news_watch":
                     # Legacy routine from older builds; no longer seeded or polled here.

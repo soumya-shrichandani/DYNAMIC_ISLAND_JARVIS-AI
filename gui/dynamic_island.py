@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -79,6 +80,7 @@ from core.stt_engine import GLOBAL_STT
 from core.voice_engine import GLOBAL_VOICE
 from core.wake_word import GLOBAL_WAKE
 from gui.guide_overlay import GuideOverlay
+from gui.image_popup import ImagePopup
 from gui.theme_engine import THEMES, get_current_theme, parse_color, set_active_theme
 
 _ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -109,7 +111,7 @@ _BASE_GEOMETRY: Dict[str, Tuple[float, float, float]] = {
     "hud_pill": (280.0, 46.0, 23.0),
     "speaking": (448.0, 96.0, 26.0),
     "alert": (456.0, 102.0, 26.0),
-    "expanded": (568.0, 404.0, 26.0),
+    "expanded": (568.0, 438.0, 26.0),
     "settings": (584.0, 548.0, 26.0),
     "memory": (548.0, 376.0, 26.0),
     "setup": (548.0, 464.0, 26.0),
@@ -222,6 +224,10 @@ class _InlinePillCanvas(QWidget):
         self.pill_icon = ""
         self.pill_label = ""
         self.pill_progress: Optional[float] = None
+        self.focus_active = False
+        self.focus_label = ""
+        self.focus_remaining = 0
+        self.focus_total = 0
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -299,6 +305,32 @@ class _InlinePillCanvas(QWidget):
         painter.drawEllipse(QRectF(core_x - 3.1, cy - 3.1, 6.2, 6.2))
 
         if self.mode == "compact":
+            if self.focus_active and self.focus_total > 0:
+                mins, secs = divmod(max(0, self.focus_remaining), 60)
+                t_str = f"{mins:02d}:{secs:02d}"
+                painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                painter.setPen(QColor("#eaf8fc"))
+                painter.drawText(
+                    QRectF(40.0, 0.0, 62.0, h),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    "JARVIS",
+                )
+                painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                painter.setPen(accent)
+                lbl_s = (self.focus_label or "Focus")[:8]
+                painter.drawText(
+                    QRectF(104.0, 0.0, w - 118.0, h),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                    f"⏱ {t_str} • {lbl_s}",
+                )
+                frac = max(0.0, min(1.0, float(self.focus_remaining) / float(max(1, self.focus_total))))
+                bar_w = max(0.0, (w - 36.0) * frac)
+                if bar_w > 1.0:
+                    bar_p = QPainterPath()
+                    bar_p.addRoundedRect(QRectF(18.0, h - 4.0, bar_w, 2.2), 1.1, 1.1)
+                    painter.fillPath(bar_p, QBrush(accent))
+                return
+
             painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
             painter.setPen(QColor("#eaf8fc"))
             painter.drawText(
@@ -369,6 +401,9 @@ class JarvisDynamicIsland(QWidget):
     sig_snip_request = pyqtSignal(str)
     sig_guide_show = pyqtSignal(int, int, int, int, str, str, float)
     sig_guide_clear = pyqtSignal()
+    sig_image_show = pyqtSignal(str, bytes, object, int)
+    sig_image_clear = pyqtSignal()
+    sig_focus_tick = pyqtSignal(bool, str, int, int)
     sig_shortcut_done = pyqtSignal(bool, str)
     sig_undo_done = pyqtSignal(bool, str)
     sig_screen_captured = pyqtSignal(str)
@@ -440,9 +475,11 @@ class JarvisDynamicIsland(QWidget):
         self._active_alert: Optional[Tuple[str, str, str, str]] = None
         self._hovered = False
         self._is_pinned = False
+        self._focus_active = False
         self._quitting = False
         self._snip_overlay = None
         self._guide_overlay = GuideOverlay()
+        self._image_popup = ImagePopup()
         self._snip_launching = False
         self._screen_explain_launching = False
         self._pre_snip_mode: Optional[str] = None
@@ -501,6 +538,8 @@ class JarvisDynamicIsland(QWidget):
         bw, bh, br = _BASE_GEOMETRY.get(mode, _BASE_GEOMETRY["compact"])
         if mode in _FIXED_HEIGHT_MODES:
             return bw, bh, br
+        if mode == "compact" and getattr(self, "_focus_active", False):
+            bw = 264.0
         sc = _SIZE_SCALES.get(self._size_preset, 1.0)
         return bw * sc, bh * sc, br
 
@@ -666,6 +705,7 @@ class JarvisDynamicIsland(QWidget):
 
         grid = QGridLayout()
         grid.setSpacing(5)
+        self._quick_buttons: Dict[str, QPushButton] = {}
         quick_items = [
             ("🔔 Alerts", "alerts", 0, 0),
             ("🖐 Gesture", "hand_gesture", 0, 1),
@@ -679,11 +719,28 @@ class JarvisDynamicIsland(QWidget):
             ("🧠 Memory", "memory", 1, 3),
             ("⚙ Settings", "settings", 1, 4),
             ("📌 Shortcut", "shortcut", 1, 5),
+            ("⏱ Focus", "focus_menu", 2, 0),
+            ("🎯 Modes", "workflows_menu", 2, 1),
+            ("🖼 Image", "web_image", 2, 2),
+            ("📖 Guide", "guide_hint", 2, 3),
+            ("✍ Dictate", "dictate_toggle", 2, 4),
+            ("🔇 Quiet", "stop_voice", 2, 5),
         ]
+        quick_tips = {
+            "focus_menu": "Start or stop Focus Shield & study countdown timers",
+            "workflows_menu": "Launch Study, Coding, Gaming, Chill & custom modes",
+            "web_image": "Pop up a live web image or exact molecular structure (RAM-only)",
+            "guide_hint": "Point out any button or icon on your screen",
+            "dictate_toggle": "Start or stop live voice typing into any app",
+            "stop_voice": "Kill switch: stop JARVIS speech immediately (Alt+Q)",
+        }
         for label, act_key, r, c in quick_items:
             b = self._make_btn(label)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
+            if act_key in quick_tips:
+                b.setToolTip(quick_tips[act_key])
             b.clicked.connect(lambda _ch=False, k=act_key: self._run_quick(k))
+            self._quick_buttons[act_key] = b
             grid.addWidget(b, r, c)
         d_lay.addLayout(grid)
 
@@ -875,11 +932,13 @@ class JarvisDynamicIsland(QWidget):
         self.chk_n_voice = self._make_chk("Speak new popups aloud", False)
         self.chk_n_otp = self._make_chk("Hide OTPs & secrets", True)
         self.chk_req_conf = self._make_chk("Confirm critical actions", False)
+        self.chk_startup_briefing = self._make_chk("Startup news briefing", False)
 
         toggles = [
             self.chk_glow, self.chk_clock, self.chk_wave, self.chk_vol,
             self.chk_bat, self.chk_clip, self.chk_n_enabled, self.chk_n_start,
             self.chk_n_toast, self.chk_n_voice, self.chk_n_otp, self.chk_req_conf,
+            self.chk_startup_briefing,
         ]
         for idx, chk in enumerate(toggles):
             lay.addWidget(chk, r + (idx // 2), idx % 2)
@@ -1009,6 +1068,11 @@ class JarvisDynamicIsland(QWidget):
         self.chk_n_voice.setChecked(bool(n_cfg.get("live_voice_alerts", False)))
         self.chk_n_otp.setChecked(bool(n_cfg.get("privacy_hide_otp", True)))
         self.chk_req_conf.setChecked(bool(s_cfg.get("require_confirmations", False)))
+        try:
+            from memory.config_manager import get_brief_enabled
+            self.chk_startup_briefing.setChecked(bool(get_brief_enabled()))
+        except Exception:
+            self.chk_startup_briefing.setChecked(False)
 
     def _refresh_alt_key_input(self, selected_provider: str) -> None:
         if selected_provider in _ALT_PROVIDERS:
@@ -1462,6 +1526,9 @@ class JarvisDynamicIsland(QWidget):
         self.sig_snip_request.connect(self._start_snip_explain)
         self.sig_guide_show.connect(self._guide_overlay.highlight_rect)
         self.sig_guide_clear.connect(self._guide_overlay.clear_guide)
+        self.sig_image_show.connect(self._image_popup.show_streamed_image)
+        self.sig_image_clear.connect(self._image_popup.hide_popup)
+        self.sig_focus_tick.connect(self._on_focus_tick)
         self.sig_shortcut_done.connect(self._on_shortcut_done)
         self.sig_undo_done.connect(self._on_undo_done)
         self.sig_screen_captured.connect(self._on_screen_explain_captured)
@@ -1476,6 +1543,9 @@ class JarvisDynamicIsland(QWidget):
         GLOBAL_ENGINE.add_snip_callback(self.sig_snip_request.emit)
         GLOBAL_ENGINE.add_guide_callback(self.sig_guide_show.emit)
         GLOBAL_ENGINE.add_guide_clear_callback(self.sig_guide_clear.emit)
+        GLOBAL_ENGINE.add_image_callback(self.sig_image_show.emit)
+        GLOBAL_ENGINE.add_image_clear_callback(self.sig_image_clear.emit)
+        GLOBAL_ENGINE.add_focus_tick_callback(self.sig_focus_tick.emit)
         GLOBAL_SAFETY_GATE.register_gui_callbacks(
             show_cb=self._emit_confirm_show,
             hide_cb=self.sig_confirm_hide.emit,
@@ -1776,6 +1846,14 @@ class JarvisDynamicIsland(QWidget):
             }
         )
         save_config(cfg)
+        try:
+            brief_on = self.chk_startup_briefing.isChecked()
+            from memory.config_manager import save_brief_enabled
+            from core.routines.desktop import set_builtin_enabled
+            save_brief_enabled(brief_on)
+            set_builtin_enabled("briefing", brief_on)
+        except Exception as exc:
+            print(f"[DynamicIsland] Startup briefing toggle notice: {exc}")
         reload_fn = getattr(GLOBAL_STT, "reload_config", None) or getattr(GLOBAL_STT, "_reload_voice_config", None)
         if callable(reload_fn):
             try:
@@ -1805,6 +1883,14 @@ class JarvisDynamicIsland(QWidget):
                 }
             )
             save_config(cfg)
+        try:
+            brief_on = self.chk_startup_briefing.isChecked()
+            from memory.config_manager import save_brief_enabled
+            from core.routines.desktop import set_builtin_enabled
+            save_brief_enabled(brief_on)
+            set_builtin_enabled("briefing", brief_on)
+        except Exception as exc:
+            print(f"[DynamicIsland] Startup briefing toggle notice: {exc}")
             self._settings_snapshot = None
             if self.chk_su_shortcut.isChecked():
                 self._run_quick("shortcut")
@@ -2105,6 +2191,19 @@ class JarvisDynamicIsland(QWidget):
         self._last_level_ts = now
         self._target_level = clamped
 
+    @pyqtSlot(bool, str, int, int)
+    def _on_focus_tick(self, active: bool, label: str, remaining_s: int, total_s: int) -> None:
+        was = self._focus_active
+        self._focus_active = bool(active)
+        self._inline_canvas.focus_active = bool(active)
+        self._inline_canvas.focus_label = str(label or "Focus")
+        self._inline_canvas.focus_remaining = int(remaining_s)
+        self._inline_canvas.focus_total = int(total_s)
+        if self._mode == "compact" and was != self._focus_active:
+            self._tgt_w, self._tgt_h, self._tgt_r = self._target_dims("compact")
+            self._ensure_anim_running(16)
+        self._inline_canvas.update()
+
     @pyqtSlot(str)
     def _on_status(self, status: str) -> None:
         up = (status or "").upper()
@@ -2142,7 +2241,8 @@ class JarvisDynamicIsland(QWidget):
             self.lbl_banner_badge.setStyleSheet(f"color: {self._accent_hex}; letter-spacing: 0.9px;")
             self.lbl_banner_badge.setText("◈ J.A.R.V.I.S. • SPEAKING")
             self.lbl_banner_body.setText(self._last_reply[:165] + ("…" if len(self._last_reply) > 165 else ""))
-            self.btn_banner_action.setText("Stop")
+            self.btn_banner_action.setText("🔇 Stop")
+            self.btn_banner_action.setToolTip("Silence JARVIS immediately (Alt+Q or Esc×2)")
             self._set_mode("speaking")
         elif "LISTEN" in up and self._mode not in ("alert", "speaking"):
             self._set_mode("listening")
@@ -2200,7 +2300,7 @@ class JarvisDynamicIsland(QWidget):
 
     def _on_banner_action(self) -> None:
         lbl = self.btn_banner_action.text().lower()
-        if lbl == "stop":
+        if "stop" in lbl:
             if GLOBAL_DICTATION.active:
                 GLOBAL_DICTATION.stop("island_button")
             self._collapse_to_compact(stop_voice=True)
@@ -2302,6 +2402,150 @@ class JarvisDynamicIsland(QWidget):
                 self.sig_shortcut_done.emit(bool(ok), str(msg))
 
             threading.Thread(target=_do_shortcut, daemon=True).start()
+        elif key == "focus_menu":
+            self._open_focus_menu()
+        elif key == "workflows_menu":
+            self._open_workflows_menu()
+        elif key == "web_image":
+            self._prefill_or_send(
+                "show me photo of ",
+                "TYPE IMAGE / FORMULA",
+                "Type any photo, diagram, or molecule (e.g. 'XeO2F2', 'Lamborghini') and hit Enter.",
+            )
+        elif key == "guide_hint":
+            self._prefill_or_send(
+                "show me where ",
+                "GUIDE MODE READY",
+                "Type any app, icon, or screen element and hit Enter so I can point it out for you.",
+            )
+        elif key == "dictate_toggle":
+            if GLOBAL_DICTATION.active:
+                total = GLOBAL_DICTATION.stop("island_button")
+                self.lbl_deck_state.setText("LISTENING" if GLOBAL_WAKE.is_awake else "STANDBY")
+                self._on_chat_message("assistant", f"Stopped dictation ({total} chars typed).")
+            else:
+                GLOBAL_AUDIO_MANAGER.set_muted(False)
+                GLOBAL_STT.set_muted(False)
+                GLOBAL_STT.set_paused(False)
+                GLOBAL_DICTATION.start()
+                GLOBAL_WAKE.wake("island_button")
+                self.lbl_deck_state.setText("DICTATING")
+                self._on_chat_message(
+                    "assistant",
+                    "Live dictation active — speak normally to type into your focused app.",
+                )
+        elif key == "stop_voice":
+            GLOBAL_VOICE.stop()
+            self.lbl_deck_state.setText("VOICE STOPPED")
+            self._on_chat_message(
+                "assistant",
+                f"Speech stopped, {first}. Press Alt+Q anytime to interrupt me mid-sentence.",
+            )
+
+    def _quick_menu_pos(self, btn_key: str) -> QPoint:
+        btn = getattr(self, "_quick_buttons", {}).get(btn_key)
+        if btn is not None and btn.isVisible():
+            return btn.mapToGlobal(QPoint(0, btn.height() + 4))
+        return QCursor.pos()
+
+    def _prefill_or_send(self, prefix: str, state_label: str, hint_msg: str) -> None:
+        raw = self.txt_cmd.text().strip()
+        if raw and not raw.lower().startswith(prefix.strip().lower()):
+            self.txt_cmd.clear()
+            GLOBAL_ENGINE.process_command(f"{prefix}{raw}", source="island")
+            return
+        self.txt_cmd.setText(prefix)
+        self.txt_cmd.setFocus()
+        self.txt_cmd.setCursorPosition(len(prefix))
+        self.lbl_deck_state.setText(state_label)
+        self._on_chat_message("assistant", hint_msg)
+
+    def _open_focus_menu(self) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(self._menu_qss(get_current_theme()))
+        if self._focus_active:
+            rem = max(0, int(self._focus_remaining))
+            mm, ss = divmod(rem, 60)
+            hdr = menu.addAction(f"⏱ Active: {self._focus_label} ({mm:02d}:{ss:02d} left)")
+            hdr.setEnabled(False)
+            menu.addAction(
+                "➕ Extend +10 min",
+                lambda: self._run_tool_bg("focus_shield", {"action": "extend", "minutes": 10}, "FOCUS +10m"),
+            )
+            menu.addAction(
+                "⏹ Stop Focus Shield",
+                lambda: self._run_tool_bg("focus_shield", {"action": "stop"}, "FOCUS OFF"),
+            )
+            menu.addSeparator()
+
+        for title, mins, lbl in (
+            ("⚡ 15m Quick Sprint", 15, "Sprint"),
+            ("🎯 25m Focus Shield", 25, "Focus"),
+            ("📚 50m Study / Padhai", 50, "Study"),
+            ("💻 90m Deep Coding", 90, "Coding"),
+        ):
+            menu.addAction(
+                title,
+                lambda _chk=False, m=mins, lb=lbl: self._run_tool_bg(
+                    "focus_shield",
+                    {"action": "start", "minutes": m, "label": lb},
+                    f"{lb.upper()} {m}m",
+                ),
+            )
+        menu.addSeparator()
+        menu.addAction("⌨ Custom Timer...", self._prompt_custom_focus)
+        menu.exec(self._quick_menu_pos("focus_menu"))
+
+    def _prompt_custom_focus(self) -> None:
+        mins, ok = QInputDialog.getInt(
+            self,
+            "Custom Focus Shield Timer",
+            "Focus duration (minutes, 1–240):",
+            30,
+            1,
+            240,
+            5,
+        )
+        if ok:
+            self._run_tool_bg(
+                "focus_shield",
+                {"action": "start", "minutes": int(mins), "label": "Focus"},
+                f"FOCUS {int(mins)}m",
+            )
+
+    def _open_workflows_menu(self) -> None:
+        from core.workflows import list_workflows
+
+        menu = QMenu(self)
+        menu.setStyleSheet(self._menu_qss(get_current_theme()))
+        for wf in list_workflows():
+            wf_name = str(wf.get("name") or "").strip()
+            if not wf_name:
+                continue
+            step_cnt = len(wf.get("steps") or [])
+            tag = "Preset" if wf_name.lower() in {"study mode", "coding mode", "gaming mode", "chill mode"} else "Custom"
+            menu.addAction(
+                f"▶ {wf_name} ({step_cnt} steps • {tag})",
+                lambda _chk=False, n=wf_name: self._run_tool_bg(
+                    "custom_workflow",
+                    {"action": "run", "name": n},
+                    n.upper()[:18],
+                ),
+            )
+        menu.addSeparator()
+        menu.addAction("➕ Teach New Custom Mode...", self._prefill_teach_workflow)
+        menu.exec(self._quick_menu_pos("workflows_menu"))
+
+    def _prefill_teach_workflow(self) -> None:
+        template = "Whenever I say exam mode, open chrome and start 45 minute focus mode"
+        self.txt_cmd.setText(template)
+        self.txt_cmd.setFocus()
+        self.txt_cmd.selectAll()
+        self.lbl_deck_state.setText("TEACH CUSTOM MODE")
+        self._on_chat_message(
+            "assistant",
+            "Edit this template and press Enter to save your own permanent multi-step mode!",
+        )
 
     @pyqtSlot(bool, str)
     def _on_shortcut_done(self, ok: bool, msg: str) -> None:
@@ -2494,6 +2738,14 @@ class JarvisDynamicIsland(QWidget):
                 print(f"[DynamicIsland] Guide close notice: {exc}")
             self._guide_overlay = None
 
+        if getattr(self, "_image_popup", None) is not None:
+            try:
+                self._image_popup.hide_popup()
+                self._image_popup.close()
+            except Exception as exc:
+                print(f"[DynamicIsland] Image popup close notice: {exc}")
+            self._image_popup = None
+
         for rid, dlg in list(self._confirm_dialogs.items()):
             self._confirm_responded.add(rid)
             try:
@@ -2546,6 +2798,11 @@ class JarvisDynamicIsland(QWidget):
                 lambda: self._collapse_to_compact() if self._mode in _FIXED_HEIGHT_MODES else self._open_inline_page("expanded"),
             )
             menu.addAction("⚙ Settings & Customize", lambda: self._open_inline_page("settings"))
+            menu.addAction("🔇 Stop Speaking (Alt+Q)", lambda: self._collapse_to_compact(stop_voice=True))
+            if self._focus_active:
+                menu.addAction("⏹ Stop Focus Shield", lambda: GLOBAL_ENGINE.process_command("stop focus", source="island"))
+            else:
+                menu.addAction("⏱ Focus Shield (25m)", lambda: GLOBAL_ENGINE.process_command("25 minute focus mode", source="island"))
             menu.addAction("🔬 Research Lab", lambda: self._open_inline_page("lab"))
             menu.addAction("📊 Live Telemetry", lambda: self._open_inline_page("stats"))
             menu.addAction("🧠 Memory", lambda: self._open_inline_page("memory"))

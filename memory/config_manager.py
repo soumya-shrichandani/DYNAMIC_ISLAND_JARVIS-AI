@@ -51,3 +51,15 @@ def get_plugin_config(name: str) -> dict:
 
 def get_plugin_enabled(name: str, default: bool = True) -> bool:
     return bool(get_plugin_config(name).get("enabled", default))
+
+
+def get_brief_enabled() -> bool:
+    """Returns whether the spoken world-news/morning briefing runs automatically at startup."""
+    routines_cfg = load_config().get("routines") or {}
+    return bool(routines_cfg.get("startup_briefing", False))
+
+
+def save_brief_enabled(enabled: bool) -> None:
+    """Persists whether the startup morning/news briefing runs automatically."""
+    from config import update_section
+    update_section("routines", {"startup_briefing": bool(enabled)})

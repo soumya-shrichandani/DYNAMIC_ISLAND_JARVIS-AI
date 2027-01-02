@@ -62,8 +62,12 @@ def attach(host, log=print):
                 from memory.config_manager import get_brief_enabled
                 brief = get_brief_enabled()
             except Exception:
-                brief = True
+                brief = False
             seed_defaults(eng, brief)
+            # Keep persisted builtin 'briefing' synchronized with user's config toggle
+            found_brief = eng.find_builtin("briefing")
+            if found_brief is not None and bool(found_brief.get("enabled")) != bool(brief):
+                eng.update(found_brief["id"], enabled=bool(brief))
             eng.start()
             _engine = eng
         else:

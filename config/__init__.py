@@ -89,6 +89,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "allowed_apps": [],
         "poll_interval_seconds": 6.0
     },
+    "routines": {
+        "startup_briefing": False
+    },
     "island": {
         "setup_completed": False,
         "opacity": 0.94,

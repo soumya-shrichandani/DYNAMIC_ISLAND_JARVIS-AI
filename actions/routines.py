@@ -60,7 +60,7 @@ def generate_morning_briefing(city: str = "") -> ToolExecutionResult:
 
 
 def routines(routine_type: str, city: str = "") -> ToolExecutionResult:
-    """Executes automated routines: 'morning_briefing', 'health_check'."""
+    """Executes or configures automated routines: 'morning_briefing', 'health_check', 'enable_startup_briefing', 'disable_startup_briefing'."""
     user = get_user_name()
     r_type = str(routine_type or "").lower().strip()
     if r_type in ("morning_briefing", "briefing", "daily_summary"):
@@ -72,19 +72,40 @@ def routines(routine_type: str, city: str = "") -> ToolExecutionResult:
             f"Disk free {tele['disk_free_gb']} GB. Ready, {user}."
         )
         return ToolExecutionResult(status="done", message=msg, data=tele)
+    elif r_type in ("disable_startup_briefing", "startup_briefing_off", "off"):
+        from core.routines.desktop import mirror_brief_switch, set_builtin_enabled
+        mirror_brief_switch(False)
+        set_builtin_enabled("briefing", False)
+        return ToolExecutionResult(
+            status="done",
+            message=f"Turned off the startup news & morning briefing, {user}. JARVIS won't read world news automatically on launch anymore.",
+            data={"startup_briefing": False},
+        )
+    elif r_type in ("enable_startup_briefing", "startup_briefing_on", "on"):
+        from core.routines.desktop import mirror_brief_switch, set_builtin_enabled
+        mirror_brief_switch(True)
+        set_builtin_enabled("briefing", True)
+        return ToolExecutionResult(
+            status="done",
+            message=f"Enabled the startup morning briefing, {user}. JARVIS will brief you automatically on launch.",
+            data={"startup_briefing": True},
+        )
 
     return ToolExecutionResult(status="failed", message=f"Unknown routine type: '{routine_type}'")
 
 
 TOOL_DEFINITION = {
     "name": "routines",
-    "description": "Runs daily morning briefings or comprehensive system health checks.",
+    "description": (
+        "Runs daily morning briefings or system health checks, OR enables/disables automatic "
+        "startup world news & morning briefing ('enable_startup_briefing' / 'disable_startup_briefing')."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "routine_type": {
                 "type": "STRING",
-                "description": "Routine to trigger: 'morning_briefing' or 'health_check'"
+                "description": "Routine: 'morning_briefing', 'health_check', 'enable_startup_briefing', or 'disable_startup_briefing'"
             },
             "city": {
                 "type": "STRING",

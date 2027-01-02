@@ -33,6 +33,7 @@ config/temp/
 config/*.tmp
 memory/routines.json
 memory/notifications_state.json
+memory/workflows.json
 .env
 .env.*
 

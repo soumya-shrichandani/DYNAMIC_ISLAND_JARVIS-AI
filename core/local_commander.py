@@ -272,6 +272,82 @@ def try_handle_local_command(
                 tool_cb("routines", {"routine_type": "morning_briefing"}, res)
             return (res.message, "routines", res)
 
+        if any(p in clean for p in (
+            "turn off startup news", "disable startup news", "stop startup news",
+            "disable morning briefing", "turn off morning briefing", "off morning briefing",
+            "subah ki khabre band", "khabre band kar", "news band kar", "startup news off",
+        )):
+            res = GLOBAL_REGISTRY.execute_tool("routines", {"routine_type": "disable_startup_briefing"})
+            if tool_cb:
+                tool_cb("routines", {"routine_type": "disable_startup_briefing"}, res)
+            return (res.message, "routines", res)
+
+        if any(p in clean for p in (
+            "turn on startup news", "enable startup news", "enable morning briefing",
+            "turn on morning briefing", "startup news on",
+        )):
+            res = GLOBAL_REGISTRY.execute_tool("routines", {"routine_type": "enable_startup_briefing"})
+            if tool_cb:
+                tool_cb("routines", {"routine_type": "enable_startup_briefing"}, res)
+            return (res.message, "routines", res)
+
+        # Offline Focus Shield & Custom Workflows
+        if clean in ("stop focus", "stop focus mode", "end focus", "stop study mode", "end study mode", "focus off"):
+            res = GLOBAL_REGISTRY.execute_tool("focus_shield", {"action": "stop"})
+            if tool_cb:
+                tool_cb("focus_shield", {"action": "stop"}, res)
+            return (res.message, "focus_shield", res)
+
+        focus_m = re.match(
+            r"^(?:(?:start|set)\s+(?:a\s+)?(?:(?:focus|study|padhai)\s+(?:timer|mode|session)\s+(?:for\s+)?)?)?"
+            r"(?:(?:focus|study|padhai|coding|deep\s*work)\s+(?:mode|timer|session|shield)?\s*(?:for\s+)?)?"
+            r"(\d{1,3})\s*(?:min|mins|minute|minutes|m)\b(?:\s*(?:of\s+)?(?:study|coding|focus|padhai|deep\s*work)\s*(?:mode|timer|session|shield)?)?$"
+            r"|^(?:start\s+)?(\d{1,3})\s*(?:min|mins|minute|minutes)\s*(?:of\s+)?(study|coding|focus|padhai|deep\s*work)\s*(?:mode|timer|session|shield)?$",
+            clean,
+        )
+        if focus_m:
+            raw_num = focus_m.group(1) or focus_m.group(2)
+            mins = max(1, min(240, int(raw_num)))
+            lbl_raw = focus_m.group(3) or (
+                "Study" if ("study" in clean or "padhai" in clean)
+                else ("Coding" if "coding" in clean else "Focus")
+            )
+            lbl = lbl_raw.strip().title()
+            res = GLOBAL_REGISTRY.execute_tool("focus_shield", {"action": "start", "minutes": mins, "label": lbl})
+            if tool_cb:
+                tool_cb("focus_shield", {"action": "start", "minutes": mins, "label": lbl}, res)
+            return (res.message, "focus_shield", res)
+
+        from core.workflows import find_workflow
+        wf_match = find_workflow(clean)
+        if wf_match is not None:
+            res = GLOBAL_REGISTRY.execute_tool("custom_workflow", {"action": "run", "name": clean})
+            if tool_cb:
+                tool_cb("custom_workflow", {"action": "run", "name": clean}, res)
+            return (res.message, "custom_workflow", res)
+
+        # Offline / fallback web image & structure popup
+        img_m = re.match(
+            r"^(?:(?:show|display|open|find|get|pull\s+up|fetch)(?:\s+me)?\s+)?(?:an?\s+|the\s+)?"
+            r"(?:photo|image|pic|picture|diagram|molecular\s+structure|chemical\s+structure|structure)\s+(?:of|for)\s+(.+)$",
+            clean,
+        ) or re.match(
+            r"^(?:(?:show|display|open|find|get)(?:\s+me)?\s+)?(.+?)\s+(?:ki|ka|ke)\s+"
+            r"(?:photo|image|pic|picture|diagram|structure)(?:\s+dikha(?:o|de|do)?)?$",
+            clean,
+        ) or re.match(
+            r"^(?:(?:show|display|open)(?:\s+me)?\s+)?(.+?)\s+"
+            r"(?:photo|pic|picture|diagram|molecular\s+structure|chemical\s+structure)$",
+            clean,
+        )
+        if img_m:
+            img_q = re.sub(r"\s+(?:please|on\s+screen|dikhao|dikha\s+do|dikha)$", "", img_m.group(1)).strip(" ?!.")
+            if img_q and img_q not in {"my", "a", "an", "the", "webcam", "camera", "screen", "this", "that", "it"}:
+                res = GLOBAL_REGISTRY.execute_tool("show_image", {"query": img_q})
+                if tool_cb:
+                    tool_cb("show_image", {"query": img_q}, res)
+                return (res.message, "show_image", res)
+
         if re.match(r"^(?:minimize\s+all(?:\s+windows)?|show\s+(?:the\s+)?desktop|hide\s+all\s+windows)$", clean):
             res = GLOBAL_REGISTRY.execute_tool("computer_control", {"command": "minimize_all"})
             if tool_cb:
